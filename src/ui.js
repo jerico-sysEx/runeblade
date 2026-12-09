@@ -1,0 +1,100 @@
+// UI module: HUD, touch + keyboard input, mini-map, panels, toasts. See src/CONTRACT.md (ui.js).
+import { AREAS, MONSTERS } from './config.js';
+import { createHud } from './ui/hud.js';
+import { createMinimap } from './ui/minimap.js';
+import { createInput } from './ui/input.js';
+import { createPanels } from './ui/panels.js';
+import { createOverlay } from './ui/overlay.js';
+
+const DMG_VALUES = ['all', 'crits', 'off'];
+const ui = { scale: 1 };
+let G = null, root, probe, hud, mm, input, panels, overlay, area = null;
+
+const load = (k, def) => { try { return localStorage.getItem(k) ?? def; } catch { return def; } };
+const store = (k, v) => { try { localStorage.setItem(k, String(v)); } catch { /* blocked */ } };
+
+function layout() {
+  const w = window.innerWidth, h = window.innerHeight;
+  const s = Math.max(0.75, Math.min(h / 390, w / 844));
+  ui.scale = s;
+  root.style.width = w / s + 'px'; root.style.height = h / s + 'px'; root.style.transform = `scale(${s})`;
+  const cs = getComputedStyle(probe), px = v => parseFloat(v) || 0;
+  root.style.setProperty('--sl', Math.max(44, px(cs.paddingLeft)) / s + 'px');
+  root.style.setProperty('--sr', Math.max(44, px(cs.paddingRight)) / s + 'px');
+  root.style.setProperty('--sb', Math.max(21, px(cs.paddingBottom)) / s + 'px');
+}
+
+export async function init(game) {
+  G = game;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet'; link.href = new URL('./ui/ui.css', import.meta.url).href;
+  document.head.appendChild(link);
+  await new Promise(res => { link.onload = link.onerror = res; setTimeout(res, 1500); });
+
+  const dm = load('runeblade.dmgNumbers', 'all');
+  game.settings = { dmgNumbers: DMG_VALUES.includes(dm) ? dm : 'all', autoSkills: load('runeblade.autoSkills', 'false') === 'true' };
+  game.input.attackLocked = false;
+
+  const host = game.layer || document.body;
+  root = document.createElement('div'); root.className = 'rbui';
+  probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  host.append(root, probe);
+  layout(); window.addEventListener('resize', layout);
+
+  hud = createHud(game); root.appendChild(hud.el);
+  mm = createMinimap(game, hud.el.querySelector('.mmc'), ui);
+  overlay = createOverlay(game, root);
+
+  ui.setSetting = (k, v) => { game.settings[k] = v; store('runeblade.' + k, v); if (k === 'autoSkills') hud.setAuto(v); panels.render(); };
+  ui.onPause = () => { input.releaseAll(); };
+  ui.refreshDots = () => { const d = panels.dots(); hud.setDots(d[0], d[1]); };
+  const ctl = { toggle: n => panels.toggle(n), closeAll: () => panels.close(), isOpen: () => panels.isOpen() };
+  panels = createPanels(game, root, ui);
+  input = createInput(game, root, hud.el, ui, ctl);
+  hud.setAuto(game.settings.autoSkills);
+
+  // HUD buttons
+  hud.el.addEventListener('click', e => {
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    if (b.blur) b.blur();
+    const a = b.dataset.a;
+    if (a === 'stats' || a === 'skills' || a === 'menu') panels.toggle(a);
+    else if (a === 'mmin') mm.zoomBy(0.25);
+    else if (a === 'mmout') mm.zoomBy(-0.25);
+    else if (a === 'auto') ui.setSetting('autoSkills', !game.settings.autoSkills);
+    else if (a === 'travel') panels.open('travel');
+  });
+  // tap a lit waystone on the mini-map -> travel list
+  hud.el.querySelector('.mm').addEventListener('click', e => {
+    const r = e.currentTarget.getBoundingClientRect(), x = (e.clientX - r.left) / ui.scale - 2, y = (e.clientY - r.top) / ui.scale - 2;
+    if (mm.hitWaystone(x, y)) panels.open('travel');
+  });
+
+  game.on('levelup', ({ level }) => { overlay.toast(`Level ${level}!`, '+5 stat points'); ui.refreshDots(); });
+  game.on('bossSpawn', ({ type }) => overlay.toast(`${MONSTERS[type]?.name || 'A boss'} has appeared`, '', 'boss'));
+  game.on('heroDeath', () => { input.unlock(); input.releaseAll(); overlay.showDeath(); });
+  game.on('waystoneUnlocked', ({ id }) => { const w = (game.world?.waystones || []).find(q => q.id === id); overlay.toast('Waystone unlocked', w?.name || id); });
+  game.on('autoPause', () => { panels.close(); input.releaseAll(); overlay.showPause(); });
+  game.on('travel', () => input.unlock());
+  ui.refreshDots();
+}
+
+export function render(dt) {
+  if (!G || !root) return;
+  input.apply();
+  hud.update();
+  mm.draw();
+  overlay.update(dt);
+  hud.setLocked(G.input.attackLocked);
+  const p = G.hero?.pos;
+  if (p && G.world?.areaAt) {
+    const a = G.world.areaAt(p.x, p.z);
+    if (a !== area) {
+      if (area !== null && AREAS[a]) overlay.toast(AREAS[a].name, `Levels ${AREAS[a].levels[0]}-${AREAS[a].levels[1]}`, 'area');
+      area = a; hud.setArea(a);
+    }
+  }
+  if (p) hud.setTravel(!G.paused && (G.world?.waystones || []).some(w => Math.hypot(w.x - p.x, w.z - p.z) <= 2.5));
+  if ((G.time * 4 | 0) !== ui._tick) { ui._tick = G.time * 4 | 0; ui.refreshDots(); }
+}

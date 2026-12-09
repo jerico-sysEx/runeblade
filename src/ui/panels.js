@@ -1,0 +1,155 @@
+// Stats panel, Skill tree, Menu and Travel list. Opening a panel pauses the game.
+import { STAT_INFO, STAT_MAX, STAT_START, UPGRADES, SKILLS, PASSIVES, HERO } from '../config.js';
+import { derive } from '../stats.js';
+import { ico } from './icons.js';
+
+const KEYS = ['str', 'agi', 'luk', 'dex', 'vit'];
+const TIERS = [10, 20, 30];
+const SK = [['runeforge', 'Runeforge', 'forge'], ['frenzy', 'Frenzy', 'frenzy'], ['rupture', 'Rupture', 'rupture'], ['blink', 'Blink', 'blink']];
+const DR = [['atk', 'ATK', 0, ''], ['aps', 'Attack speed', 2, '/s'], ['critChance', 'Crit chance', 1, '%'], ['critDmg', 'Crit damage', 0, '%'], ['maxHp', 'Max HP', 0, ''], ['dmgReduction', 'Dmg reduction', 1, '%']];
+const fmt = (v, d) => (Math.round(v * 10 ** d) / 10 ** d).toFixed(d);
+const sum = o => KEYS.reduce((a, k) => a + (o[k] || 0), 0);
+const S = SKILLS, P = PASSIVES;
+const BASE = {
+  runeforge: [`${S.runeforge.runes} Runes, ${S.runeforge.cd} s cd`, `${S.runeforge.duration} s: +${S.runeforge.atkBonus * 100}% normal attack damage, each hit strikes twice (second strike echoes at ${S.runeforge.echoPct * 100}%).`],
+  frenzy: [`${S.frenzy.runes} Runes, ${S.frenzy.cd} s cd`, `${S.frenzy.duration} s: +${S.frenzy.critChance}% crit chance, +${S.frenzy.critDmg}% crit damage, +${S.frenzy.aps * 100}% attack speed.`],
+  rupture: [`all Runes (min ${S.rupture.runesMin}), ${S.rupture.cd} s cd`, `Always crits. +${S.rupture.perRune * 100}% damage per Rune spent.`],
+  blink: [`${S.blink.cd} s cd`, `Dash ${S.blink.distance} m. Invulnerable while dashing. Your next hit always crits.`],
+};
+const PASS = [
+  ['keen', 'Keen Edge', `+${P.keenEdge.critChance}% crit chance. Crit damage ${HERO.baseCritDmg}% to ${HERO.baseCritDmg + P.keenEdge.critDmg}%.`],
+  ['rush', 'Bloodrush', `Each crit gives +${P.bloodrush.apsPerStack * 100}% attack speed for ${P.bloodrush.duration} s. Max ${P.bloodrush.maxStacks} stacks.`],
+  ['harvest', 'Rune Harvest', `Each crit gives +${P.runeHarvest.runesPerCrit} Rune. Max ${P.runeHarvest.maxRunes}.`],
+  ['crimson', 'Crimson Edge', `Crits heal ${P.crimsonEdge.healPctOnCrit}% max HP.`],
+];
+const DMG = [['all', 'All'], ['crits', 'Crits only'], ['off', 'Off']];
+
+export function createPanels(game, root, ui) {
+  const st = { ad: Object.fromEntries(KEYS.map(k => [k, 0])), sure: false, tab: 0, sel: { b: 1 }, wipe: false };
+  const open = {}; // name -> overlay element
+  let current = null;
+  const mk = name => { const o = document.createElement('div'); o.className = 'ov'; o.dataset.panel = name; o.innerHTML = '<div class="dimr" data-a="close"></div><div class="mount"></div>'; root.appendChild(o); open[name] = o; return o; };
+  ['stats', 'skills', 'menu', 'travel'].forEach(mk);
+  const mount = n => open[n].querySelector('.mount');
+  const noProg = '<div class="pan"><div class="ph"><h2>-</h2><span class="sp"></span><button class="btn" data-a="close">Close</button></div><div class="empty">Progress is not loaded.</div></div>';
+
+  const pr = () => game.progress;
+  const left = () => (pr() ? pr().pointsLeft() - sum(st.ad) : 0);
+  const forkPending = () => { const p = pr(); if (!p) return false; const c = p.choices; return SK.some(s => TIERS.some(t => p.level >= t && c[`${s[0]}.${t}`] === undefined)); };
+  const forkPendingFor = k => { const p = pr(); if (!p) return false; const c = p.choices; return TIERS.some(t => p.level >= t && c[`${k}.${t}`] === undefined); };
+
+  function statsHTML() {
+    const p = pr(); if (!p) return noProg;
+    const al = p.alloc, nw = Object.fromEntries(KEYS.map(k => [k, al[k] + st.ad[k]]));
+    const a = derive(al, p.level), b = derive(nw, p.level), lf = left(), changed = sum(st.ad) > 0;
+    const rows = KEYS.map(k => {
+      const v = nw[k];
+      return `<div class="srow"><div class="nm">${STAT_INFO[k].label}</div><div class="ds">${STAT_INFO[k].per}</div><div class="ctl">` +
+        `<button class="btn" data-a="dec" data-k="${k}"${st.ad[k] <= 0 ? ' disabled' : ''} aria-label="minus ${k}">&minus;</button>` +
+        `<div class="v">${v}${st.ad[k] ? ` <em>+${st.ad[k]}</em>` : ''}</div>` +
+        `<button class="btn" data-a="inc" data-k="${k}"${lf <= 0 || v >= STAT_MAX ? ' disabled' : ''} aria-label="plus ${k}">+</button></div></div>`;
+    }).join('');
+    const drows = DR.map(([key, label, dp, unit]) => {
+      const x = a[key], y = b[key], d = y - x, ch = Math.abs(d) > 1e-9, u = unit;
+      return `<div class="drow${ch ? ' ch' : ''}"><div class="k">${label}</div><div class="a">${fmt(x, dp)}${u}</div><div class="ar">&rarr;</div><div class="b">${fmt(y, dp)}${u}</div><div class="d">${ch ? (d > 0 ? '+' : '') + fmt(d, dp) + u : ''}</div></div>`;
+    }).join('');
+    return `<div class="pan stats-root"><div class="ph"><h2>STATS</h2><span class="chip">Runeblade &middot; Lv <b>${p.level}</b></span><span class="sp"></span><span class="chip pts">Points left: <b>${lf}</b></span></div>` +
+      `<div class="sbody"><div class="scol">${rows}</div><div class="dcol"><div class="dh">Result</div>${drows}<div class="dnote">Includes Keen Edge. Caps: speed ${HERO.apsCap.toFixed(1)}/s, crit ${HERO.critCap}%.</div></div></div>` +
+      `<div class="pf"><button class="btn warn" data-a="reset">Reset (free)</button><span class="msg">${changed ? 'Preview only. Press Confirm to save.' : 'Spend points with the + buttons.'}</span><span class="sp"></span><button class="btn" data-a="close">Close</button><button class="btn pri" data-a="confirm"${changed ? '' : ' disabled'}>Confirm</button>` +
+      `<div class="sure${st.sure ? ' on' : ''}"><span>Reset all points to ${STAT_START}? You get all ${p.pointsTotal()} points back. This is free.</span><button class="btn" data-a="no">Keep</button><button class="btn pri" data-a="yes">Yes, reset</button></div></div></div>`;
+  }
+
+  function skillsHTML() {
+    const p = pr(); if (!p) return noProg;
+    const [key, name, icon] = SK[st.tab], ch = p.choices;
+    const pass = PASS.map((q, i) => `<button class="pn${st.sel.p === i ? ' sel' : ''}" data-a="pass" data-i="${i}">${ico(q[0], 22)}${q[1]}</button>`).join('');
+    const tabs = SK.map((s, i) => `<button class="tab${i === st.tab ? ' on' : ''}" data-a="tab" data-i="${i}">${ico(s[2], 20)}${s[1]}<span class="dot${forkPendingFor(s[0]) ? ' on' : ''}"></span></button>`).join('');
+    let tree = `<div class="col"><div class="th">BASE</div><button class="nd base${st.sel.b ? ' sel' : ''}" data-a="base">${ico(icon, 26)}${name}</button></div>`;
+    TIERS.forEach((L, ti) => {
+      const open_ = p.level >= L, c = ch[`${key}.${L}`];
+      tree += `<div class="link${open_ ? ' act' : ''}"><svg viewBox="0 0 24 100" preserveAspectRatio="none"><path d="M0 50H8M8 25V75M8 25H24M8 75H24" vector-effect="non-scaling-stroke"/></svg></div>`;
+      tree += `<div class="col"><div class="th">Lv ${L}</div>` + UPGRADES[key][L].map((o, oi) => {
+        const cls = !open_ ? 'locked' : c === oi ? 'chosen' : c !== undefined ? 'dim' : 'avail';
+        const sel = st.sel.t === ti && st.sel.o === oi;
+        return `<button class="nd ${cls}${sel ? ' sel' : ''}" data-a="opt" data-t="${ti}" data-o="${oi}">${ico('node', 22)}<span>${o.name}<span class="st">${!open_ ? 'Locked' : c === oi ? 'Chosen' : c !== undefined ? 'Not chosen' : 'Available'}</span></span></button>`;
+      }).join('') + '</div>';
+    });
+    let d;
+    if (st.sel.p !== undefined) { const q = PASS[st.sel.p]; d = `<b>${q[1]}<i>Passive, always on</i></b><span>${q[2]}</span>`; }
+    else if (st.sel.b) d = `<b>${name}<i>Base skill &middot; ${BASE[key][0]}</i></b><span>${BASE[key][1]}</span>`;
+    else {
+      const L = TIERS[st.sel.t], o = UPGRADES[key][L][st.sel.o], op = p.level >= L, c = ch[`${key}.${L}`];
+      d = `<b>${o.name}<i>${name} &middot; Lv ${L} &middot; ${!op ? 'locked, reach Lv ' + L : c === st.sel.o ? 'chosen' : c !== undefined ? 'not chosen, tap to swap' : 'tap to choose'}</i></b><span>${o.text}</span>`;
+    }
+    return `<div class="pan skills-root"><div class="ph"><h2>SKILLS</h2><span class="chip">Hero Lv <b>${p.level}</b></span><span class="sp"></span><button class="btn" data-a="close">Close</button></div>` +
+      `<div class="pass"><span class="t">Passives</span>${pass}</div><div class="kbody"><div class="tabs">${tabs}</div><div class="tree">${tree}</div></div><div class="det">${d}</div></div>`;
+  }
+
+  function menuHTML() {
+    const z = Math.round((game.cam?.t ?? pr()?.zoom ?? 0.5) * 100), cur = game.settings.dmgNumbers;
+    return `<div class="pan small"><div class="ph"><h2>MENU</h2><span class="sp"></span><button class="btn" data-a="close">Resume</button></div>` +
+      `<div class="mrow"><span class="l">Camera zoom</span><input type="range" min="0" max="100" value="${z}" data-a="zoom" aria-label="camera zoom"></div>` +
+      `<div class="mrow"><span class="l">Damage numbers</span><div class="seg">${DMG.map(([v, l]) => `<button class="btn${cur === v ? ' on' : ''}" data-a="dmg" data-v="${v}">${l}</button>`).join('')}</div></div>` +
+      `<div class="mrow"><span class="l">Auto skills</span><div class="seg"><button class="btn${game.settings.autoSkills ? ' on' : ''}" data-a="autoon">On</button><button class="btn${game.settings.autoSkills ? '' : ' on'}" data-a="autooff">Off</button></div></div>` +
+      `<div class="mfoot"><button class="btn warn" data-a="wipe">Reset save</button><span class="msg">${st.wipe ? 'This erases level, stats and skills.' : ''}</span>` +
+      (st.wipe ? '<button class="btn" data-a="wipeno">Keep</button><button class="btn pri" data-a="wipeyes">Erase</button>' : '') + '</div></div>';
+  }
+
+  function travelHTML() {
+    const ws = game.world?.waystones || [], un = pr()?.waystones?.() || [], boss = !!game.inBossFight;
+    const rows = ws.filter(w => un.includes(w.id)).map(w => `<div class="trow"><span class="nm">${w.name}</span><button class="btn pri" data-a="go" data-id="${w.id}"${boss ? ' disabled' : ''}>Travel</button></div>`).join('');
+    return `<div class="pan small"><div class="ph"><h2>TRAVEL</h2><span class="sp"></span><button class="btn" data-a="close">Close</button></div>${rows || '<div class="tnote" style="color:var(--mut)">No waystone is unlocked yet.</div>'}${boss ? '<div class="tnote">You cannot travel while a boss fights you.</div>' : ''}</div>`;
+  }
+
+  const HTML = { stats: statsHTML, skills: skillsHTML, menu: menuHTML, travel: travelHTML };
+  function render(name = current) { if (name) mount(name).innerHTML = HTML[name](); }
+
+  function openPanel(name) {
+    if (current) closePanel();
+    st.ad = Object.fromEntries(KEYS.map(k => [k, 0])); st.sure = false; st.wipe = false;
+    current = name; render(name); open[name].classList.add('on');
+    game.paused = true; ui.onPause();
+  }
+  function closePanel() {
+    if (!current) return;
+    open[current].classList.remove('on'); current = null;
+    if (!game.autoPaused) game.paused = false;
+    ui.onPause();
+  }
+  const toggle = n => (current === n ? closePanel() : openPanel(n));
+
+  root.addEventListener('click', e => {
+    const el = e.target.closest('.ov [data-a]'); if (!el || el.disabled || !current) return;
+    const a = el.dataset.a, k = el.dataset.k, p = pr();
+    if (e.target.tagName === 'BUTTON') e.target.blur();
+    if (a === 'close') return closePanel();
+    if (a === 'inc') { if (left() > 0 && p.alloc[k] + st.ad[k] < STAT_MAX) st.ad[k]++; }
+    else if (a === 'dec') { if (st.ad[k] > 0) st.ad[k]--; }
+    else if (a === 'confirm') { const n = Object.fromEntries(KEYS.map(q => [q, p.alloc[q] + st.ad[q]])); if (p.setAlloc(n)) { st.ad = Object.fromEntries(KEYS.map(q => [q, 0])); game.refreshStats?.(); } }
+    else if (a === 'reset') st.sure = true;
+    else if (a === 'no') st.sure = false;
+    else if (a === 'yes') { p.resetStats(); game.refreshStats?.(); st.ad = Object.fromEntries(KEYS.map(q => [q, 0])); st.sure = false; }
+    else if (a === 'tab') { st.tab = +el.dataset.i; st.sel = { b: 1 }; }
+    else if (a === 'base') st.sel = { b: 1 };
+    else if (a === 'pass') st.sel = { p: +el.dataset.i };
+    else if (a === 'opt') { const ti = +el.dataset.t, oi = +el.dataset.o; st.sel = { t: ti, o: oi }; if (p.level >= TIERS[ti]) { p.choose(SK[st.tab][0], TIERS[ti], oi); game.refreshStats?.(); } }
+    else if (a === 'dmg') ui.setSetting('dmgNumbers', el.dataset.v);
+    else if (a === 'autoon') ui.setSetting('autoSkills', true);
+    else if (a === 'autooff') ui.setSetting('autoSkills', false);
+    else if (a === 'wipe') st.wipe = true;
+    else if (a === 'wipeno') st.wipe = false;
+    else if (a === 'wipeyes') { p.wipe(); game.refreshStats?.(); if (game.hero) game.hero.hp = Math.min(game.hero.hp, game.stats.maxHp); st.wipe = false; const z = p.zoom; game.cam?.setZoom?.(z); }
+    else if (a === 'go') { const id = el.dataset.id; if (!game.inBossFight) { closePanel(); game.emit('travel', { id }); } return; }
+    render(); ui.refreshDots();
+  });
+  root.addEventListener('input', e => {
+    if (e.target.dataset?.a === 'zoom') game.cam?.setZoom?.(+e.target.value / 100);
+  });
+  game.on('progress', () => { if (current === 'stats' || current === 'skills') { const lf = left(); if (lf < 0) st.ad = Object.fromEntries(KEYS.map(k => [k, 0])); render(); } ui.refreshDots(); });
+
+  return {
+    toggle, open: openPanel, close: closePanel, closeAll: closePanel, isOpen: () => !!current, current: () => current,
+    render,
+    dots: () => [!!pr() && pr().pointsLeft() > 0, forkPending()],
+  };
+}
