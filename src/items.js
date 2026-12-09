@@ -79,6 +79,7 @@ export function gearMods(equip) {
     atkFlat: s.atkFlat || 0, atkPct: p('atkPct') / 100, aps: p('aps') / 100, critChance: p('critChance'), critDmg: p('critDmg'),
     maxHp: s.maxHp || 0, dmgReduction: p('dmgReduction'), magic: p('magic'), healPower: p('healPower'),
     moveSpeed: Math.min(IR.caps.moveSpeed, p('moveSpeed')), lifesteal: Math.min(IR.caps.lifesteal, p('lifesteal')),
+    echoPower: p('echoPower'), // Batch C1: read by echoes.js (derive ignores it)
   };
 }
 

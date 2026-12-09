@@ -4,6 +4,8 @@ import { derive } from '../stats.js';
 import { gearMods } from '../items.js';
 import { ico } from './icons.js';
 import { createBag } from './bag.js';
+import { createAwaken } from './awaken.js';
+import { createEchoes } from './echoes.js';
 
 const KEYS = ['str', 'agi', 'luk', 'dex', 'vit'];
 const TIERS = [10, 20, 30];
@@ -29,12 +31,13 @@ const GFX = [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'H
 const VOL = [['Off', 0], ['Low', 0.35], ['Med', 0.7], ['High', 1]];
 
 export function createPanels(game, root, ui) {
-  const st = { ad: Object.fromEntries(KEYS.map(k => [k, 0])), sure: false, tab: 0, sel: { b: 1 }, wipe: false, msg: '' };
+  const st = { ad: Object.fromEntries(KEYS.map(k => [k, 0])), sure: false, tab: 0, sel: { b: 1 }, wipe: false, msg: '', skView: 0 }; // skView: 0 = skill tree, 1 = awakening + loadout
   const open = {}; // name -> overlay element
   let current = null;
   const mk = name => { const o = document.createElement('div'); o.className = 'ov'; o.dataset.panel = name; o.innerHTML = '<div class="dimr" data-a="close"></div><div class="mount"></div>'; root.appendChild(o); open[name] = o; return o; };
-  ['stats', 'skills', 'menu', 'travel', 'bag'].forEach(mk);
+  ['stats', 'skills', 'menu', 'travel', 'bag', 'echoes'].forEach(mk);
   const bag = createBag(game);
+  const awaken = createAwaken(game, ui), echoes = createEchoes(game);
   const mount = n => open[n].querySelector('.mount');
   const noProg = '<div class="pan"><div class="ph"><h2>-</h2><span class="sp"></span><button class="btn" data-a="close">Close</button></div><div class="empty">Progress is not loaded.</div></div>';
 
@@ -86,7 +89,10 @@ export function createPanels(game, root, ui) {
       const L = TIERS[st.sel.t], o = UPGRADES[key][L][st.sel.o], op = p.level >= L, c = ch[`${key}.${L}`];
       d = `<b>${o.name}<i>${name} &middot; Lv ${L} &middot; ${!op ? 'locked, reach Lv ' + L : c === st.sel.o ? 'chosen' : c !== undefined ? 'not chosen, tap to swap' : 'tap to choose'}</i></b><span>${o.text}</span>`;
     }
-    return `<div class="pan skills-root"><div class="ph"><h2>SKILLS</h2><span class="chip">Hero Lv <b>${p.level}</b></span><span class="sp"></span><button class="btn" data-a="close">Close</button></div>` +
+    const views = `<span class="seg2"><button class="btn${st.skView ? '' : ' on'}" data-a="skview" data-v="0">Skill tree</button><button class="btn${st.skView ? ' on' : ''}" data-a="skview" data-v="1">Awakening</button></span>`;
+    const head = `<div class="ph"><h2>SKILLS</h2><span class="chip">Hero Lv <b>${p.level}</b></span>${views}<span class="sp"></span><button class="btn" data-a="close">Close</button></div>`;
+    if (st.skView) return `<div class="pan skills-root">${head}${awaken.html()}</div>`;
+    return `<div class="pan skills-root">${head}` +
       `<div class="pass"><span class="t">Passives</span>${pass}</div><div class="kbody"><div class="tabs">${tabs}</div><div class="tree">${tree}</div></div><div class="det">${d}</div></div>`;
   }
 
@@ -132,13 +138,15 @@ export function createPanels(game, root, ui) {
     if (current === 'menu') render('menu');
   });
 
-  const HTML = { stats: statsHTML, skills: skillsHTML, menu: menuHTML, travel: travelHTML, bag: bag.html };
+  const HTML = { stats: statsHTML, skills: skillsHTML, menu: menuHTML, travel: travelHTML, bag: bag.html, echoes: echoes.html };
   function render(name = current) { if (name) mount(name).innerHTML = HTML[name](); }
 
   function openPanel(name) {
     if (current) closePanel();
     st.ad = Object.fromEntries(KEYS.map(k => [k, 0])); st.sure = false; st.wipe = false; st.msg = '';
     if (name === 'bag') bag.open();
+    if (name === 'echoes') echoes.open();
+    if (name === 'skills') awaken.reset();
     current = name; render(name); open[name].classList.add('on');
     game.paused = true; ui.onPause();
   }
@@ -157,12 +165,15 @@ export function createPanels(game, root, ui) {
     if (e.target.tagName === 'BUTTON') e.target.blur();
     if (a === 'close') return closePanel();
     if (current === 'bag') { if (bag.act(a, el)) { render(); ui.refreshDots(); } return; }
+    if (current === 'echoes') { if (echoes.act(a, el, { close: closePanel })) { render(); ui.refreshDots(); } return; }
+    if (current === 'skills' && st.skView && awaken.act(a, el)) { render(); return; }
     if (a === 'inc') { if (left() > 0 && p.alloc[k] + st.ad[k] < STAT_MAX) st.ad[k]++; }
     else if (a === 'dec') { if (st.ad[k] > 0) st.ad[k]--; }
     else if (a === 'confirm') { const n = Object.fromEntries(KEYS.map(q => [q, p.alloc[q] + st.ad[q]])); if (p.setAlloc(n)) { st.ad = Object.fromEntries(KEYS.map(q => [q, 0])); game.refreshStats?.(); } }
     else if (a === 'reset') st.sure = true;
     else if (a === 'no') st.sure = false;
     else if (a === 'yes') { p.resetStats(); game.refreshStats?.(); st.ad = Object.fromEntries(KEYS.map(q => [q, 0])); st.sure = false; }
+    else if (a === 'skview') { st.skView = +el.dataset.v; awaken.reset(); }
     else if (a === 'tab') { st.tab = +el.dataset.i; st.sel = { b: 1 }; }
     else if (a === 'base') st.sel = { b: 1 };
     else if (a === 'pass') st.sel = { p: +el.dataset.i };
@@ -186,6 +197,8 @@ export function createPanels(game, root, ui) {
     if (e.target.dataset?.a === 'zoom') game.cam?.setZoom?.(+e.target.value / 100);
   });
   game.on('bag', () => { if (current === 'bag') render(); ui.refreshDots(); });
+  game.on('echoes', () => { if (current === 'echoes' || (current === 'skills' && st.skView)) render(); });
+  game.on('awakening', () => { if (current === 'echoes' || current === 'skills') render(); });
   game.on('progress', () => { if (current === 'stats' || current === 'skills') { const lf = left(); if (lf < 0) st.ad = Object.fromEntries(KEYS.map(k => [k, 0])); render(); } ui.refreshDots(); });
 
   return {

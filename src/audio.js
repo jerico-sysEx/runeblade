@@ -67,6 +67,10 @@ export function init(game) {
     telegraph: () => { hiss('lowpass', 160, 80, 0.8, 0.5, 0, 0.15); tone('sine', 55, 45, 0.8, 0.35, 0, 0.15); },
     pickup: () => { tone('sine', 660, 990, 0.12, 0.12); tone('sine', 1320, 1320, 0.1, 0.06, 0.05); },
     loot: () => { [784, 1047, 1568].forEach((f, i) => tone('triangle', f, f, 0.35, 0.14, i * 0.07, 0.01)); },
+    // Rune Echoes (Batch C1): call = rising cyan shimmer, extract = soft downward whoosh + chime, awaken = rising chord over a low swell
+    echoCall: () => { tone('sine', 440, 880, 0.35, 0.16, 0, 0.03); tone('triangle', 660, 1320, 0.3, 0.1, 0.06, 0.02); hiss('bandpass', 1200, 3600, 0.3, 0.1, 0, 0.04, 2); },
+    extract: () => { hiss('bandpass', 2400, 500, 0.5, 0.14, 0, 0.1, 1.2); tone('sine', 1047, 1047, 0.4, 0.14, 0.15, 0.01); tone('sine', 1568, 1568, 0.45, 0.1, 0.25, 0.01); },
+    awaken: () => { tone('sine', 110, 220, 1.2, 0.3, 0, 0.2); [523, 659, 784, 1047].forEach((f, i) => tone('triangle', f, f, 0.9, 0.12, 0.15 + i * 0.12, 0.02)); hiss('highpass', 3000, 6000, 0.8, 0.08, 0.3, 0.2); },
     bossSpawn: () => { tone('sine', 82, 38, 1.2, 0.5, 0, 0.1); tone('sawtooth', 110, 55, 1.0, 0.14, 0, 0.1); hiss('lowpass', 300, 80, 1.0, 0.3, 0, 0.1); },
   };
 
@@ -98,4 +102,7 @@ export function init(game) {
   const good = it => it?.unique || ['rare', 'epic', 'legendary', 'mythic'].includes(it?.rarity);
   game.on('lootDrop', e => { if (good(e?.item)) play('loot'); });   // Rare+ drop: chime
   game.on('lootPickup', () => play('pickup'));
+  game.on('echoCall', () => play('echoCall'));
+  game.on('echoExtracted', e => { if (e?.isNew) play('extract'); });
+  game.on('awakening', () => play('awaken'));
 }

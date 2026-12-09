@@ -1,7 +1,7 @@
 // Combat: auto-attack, crits, passives, the 4 skills, upgrade effects, damage numbers, hero damage and death.
 // All numbers live in src/combat/rules.js (pure, tested in node) and src/config.js.
 import * as THREE from 'three';
-import { HERO, SKILLS, COMBAT_RULES as CR, UPGRADE_VALUES as UV } from './config.js';
+import { HERO, SKILLS, ECHO_LOOK, COMBAT_RULES as CR, UPGRADE_VALUES as UV } from './config.js';
 import { rollHit } from './stats.js';
 import { showHit, showCrit } from './fx/crit.js';
 import { toScreen } from './fx/project.js';
@@ -33,9 +33,12 @@ export async function init(game) {
     lockMove: 0,
     faceLockT: 0, // hero.js: facing does not turn from move input while > 0 (swing start to hit frame)
     statMods: () => R.statMods(st, ups),
-    canUse: (skill) => !!game.hero?.alive && busyT <= 0 && R.canUse(st, skill, ups),
+    canUse: (skill) => !!game.hero?.alive && busyT <= 0 && R.canUse(st, skill, ups, echoCtx()),
   };
   game.combat = combat;
+  // Echo Call needs Rune Awakening and 1+ active echo (progress.js); read lazily so a missing module never breaks combat
+  const _echo = { stage: 0, active: 0 };
+  const echoCtx = () => { _echo.stage = game.progress?.stage?.() ?? 0; _echo.active = game.progress?.activeEchoes?.()?.length ?? 0; return _echo; };
 
   // ?combattest: stand-ins for modules that are not built yet
   let standInMade = [];
@@ -269,13 +272,17 @@ export async function init(game) {
   // ---------------------------------------------------------------- skills
   function useSkill(skill) {
     const h = hero(); if (!h?.alive || busyT > 0 || dashT > 0) return;
-    const c = R.cast(st, skill, ups, game.stats.maxHp);
+    const c = R.cast(st, skill, ups, game.stats.maxHp, echoCtx());
     if (!c.ok) return;
     if (skill === 'runeforge' || skill === 'frenzy') {
       h.play?.('buff', { once: true }); swingT = Math.max(swingT, 0.3);
       fade(0.5, (k) => { blinkRing.visible = k < 1; blinkRing.material.opacity = 0.8 * (1 - k); blinkRing.scale.setScalar(2 + 4 * k); placeFlat(blinkRing, h.pos.x, h.pos.z, 0.06); blinkRing.material.color.set(skill === 'frenzy' ? 0xff3a2a : 0xffc060); });
       burstSparks(h.pos.x, h.pos.y + 1, h.pos.z, 16, skill === 'frenzy' ? 0xff3a2a : 0xffc060, 4);
       if (c.shield) game.emit('shield', { amount: c.shield });
+    } else if (skill === 'echoCall') {
+      fade(0.5, (k) => { blinkRing.visible = k < 1; blinkRing.material.opacity = 0.8 * (1 - k); blinkRing.scale.setScalar(2 + 4 * k); placeFlat(blinkRing, h.pos.x, h.pos.z, 0.06); blinkRing.material.color.set(ECHO_LOOK.color); });
+      burstSparks(h.pos.x, h.pos.y + 1, h.pos.z, 14, ECHO_LOOK.color, 4);
+      game.emit('echoCall', {});
     } else if (skill === 'rupture') rupture(c.runesSpent);
     else if (skill === 'blink') blink();
     refresh();
@@ -382,6 +389,11 @@ export async function init(game) {
   // ---------------------------------------------------------------- kills
   // level-up heals to full; out of combat (5 s with no damage taken) HP regenerates 4% per second
   let calmT = 0;
+  // a healer echo heals the hero (emitted by echoes.js / monsters.js): heal power does not apply; never when dead
+  game.on('echoHeal', (e) => {
+    const h = hero(); if (!h || !h.alive || dead || !(e?.amount > 0)) return;
+    h.hp = Math.min(game.stats.maxHp, h.hp + e.amount);
+  });
   game.on('levelup', () => { const h = hero(); if (h?.alive) h.hp = game.stats.maxHp; });
 
   game.on('kill', (e) => {

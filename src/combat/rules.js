@@ -3,15 +3,15 @@
 import { PASSIVES, SKILLS, UPGRADE_VALUES as UV, COMBAT_RULES } from '../config.js';
 import { damageTaken, runeforgeEcho } from '../stats.js';
 
-export const SKILL_IDS = ['runeforge', 'frenzy', 'rupture', 'blink'];
+export const SKILL_IDS = ['runeforge', 'frenzy', 'rupture', 'blink', 'echoCall'];
 export const MAX_RUNES = PASSIVES.runeHarvest.maxRunes;
 export const SWING_HIT_AT = 0.4; // the hit lands at 40% of the swing
 
 export function makeState() {
   return {
     runes: 0,
-    cooldowns: { runeforge: 0, frenzy: 0, rupture: 0, blink: 0 },
-    cooldownMax: { runeforge: SKILLS.runeforge.cd, frenzy: SKILLS.frenzy.cd, rupture: SKILLS.rupture.cd, blink: SKILLS.blink.cd },
+    cooldowns: { runeforge: 0, frenzy: 0, rupture: 0, blink: 0, echoCall: 0 },
+    cooldownMax: { runeforge: SKILLS.runeforge.cd, frenzy: SKILLS.frenzy.cd, rupture: SKILLS.rupture.cd, blink: SKILLS.blink.cd, echoCall: SKILLS.echoCall.cd },
     buffs: { runeforge: 0, frenzy: 0, shield: 0, tailwind: 0 },
     shieldTime: 0,
     bloodrush: { stacks: 0, timeLeft: 0 },
@@ -62,12 +62,14 @@ export function statMods(st, ups) {
 }
 
 // ---- skills ----
-export function canUse(st, skill, ups) {
+// echo = { stage, active } (progress.stage(), number of active echoes): only Echo Call reads it.
+export function canUse(st, skill, ups, echo) {
   if (skill === 'blink') return st.blinkCharges > 0;
   if (st.cooldowns[skill] > 0) return false;
   if (skill === 'runeforge') return st.runes >= SKILLS.runeforge.runes;
   if (skill === 'frenzy') return st.runes >= SKILLS.frenzy.runes;
   if (skill === 'rupture') return st.runes >= SKILLS.rupture.runesMin;
+  if (skill === 'echoCall') return !!echo && echo.stage >= 1 && echo.active >= 1;
   return false;
 }
 
@@ -82,8 +84,8 @@ export function autoSkill(st, ups, near) {
 }
 
 // Pay for a skill and set its buffs. Returns { ok, runesSpent, shield } (shield = amount given by Ward Sigil).
-export function cast(st, skill, ups, maxHp) {
-  if (!canUse(st, skill, ups)) return { ok: false, runesSpent: 0, shield: 0 };
+export function cast(st, skill, ups, maxHp, echo) {
+  if (!canUse(st, skill, ups, echo)) return { ok: false, runesSpent: 0, shield: 0 };
   let runesSpent = 0, shield = 0;
   if (skill === 'runeforge') {
     runesSpent = SKILLS.runeforge.runes; st.runes -= runesSpent;
@@ -102,6 +104,8 @@ export function cast(st, skill, ups, maxHp) {
     if (st.cooldowns.blink <= 0) st.cooldowns.blink = cdMax('blink', ups);
     st.nextCrit = true;
     if (ups.has('tailwind')) st.buffs.tailwind = UV.tailwindSec;
+  } else if (skill === 'echoCall') {
+    st.cooldowns.echoCall = cdMax('echoCall', ups); // no Rune cost
   }
   return { ok: true, runesSpent, shield };
 }
@@ -109,7 +113,7 @@ export function cast(st, skill, ups, maxHp) {
 // Time passes. Returns true when stats mods changed (a buff or stack ended).
 export function tick(st, dt, ups) {
   const stacks0 = st.bloodrush.stacks, frenzy0 = st.buffs.frenzy > 0;
-  for (const k of ['runeforge', 'frenzy', 'rupture']) st.cooldowns[k] = Math.max(0, st.cooldowns[k] - dt);
+  for (const k of ['runeforge', 'frenzy', 'rupture', 'echoCall']) st.cooldowns[k] = Math.max(0, st.cooldowns[k] - dt);
   if (st.blinkCharges < maxCharges(ups)) {
     st.cooldowns.blink = Math.max(0, st.cooldowns.blink - dt);
     if (st.cooldowns.blink <= 0) { st.blinkCharges++; if (st.blinkCharges < maxCharges(ups)) st.cooldowns.blink = cdMax('blink', ups); }

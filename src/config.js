@@ -35,6 +35,7 @@ export const SKILLS = {
   frenzy:    { name: 'Frenzy Sigil', runes: 3, cd: 30, duration: 8, critChance: 30, critDmg: 50, aps: 0.50 },
   rupture:   { name: 'Rune Rupture', runesMin: 1, cd: 6, perRune: 0.60, range: 3.2, arcDeg: 140 },
   blink:     { name: 'Blink Step', cd: 5, distance: 6, invuln: 0.35 },
+  echoCall:  { name: 'Echo Call', cd: 3 },   // Batch C1: call / recall the active echoes (no Rune cost)
 };
 
 // Numbers that upgrades change (rules.js, stats.js, combat.js, hero.js). The texts in UPGRADES below must match.
@@ -136,7 +137,7 @@ export const AFFIXES = {
   critDmg:      { label: 'Crit damage', unit: '%', main: 13, sub: 6 },
   lifesteal:    { label: 'Lifesteal', unit: '%', main: null, sub: 1.2 },
   healPower:    { label: 'Heal power', unit: '%', main: null, sub: 10 },
-  echoPower:    { label: 'Echo power', unit: '%', main: null, sub: 10, active: false }, // Batch C (summons)
+  echoPower:    { label: 'Echo power', unit: '%', main: null, sub: 10 },  // Batch C1: +% echo damage and echo max HP
 };
 // Slot order = Bag panel order. main = primary affix key.
 export const SLOTS = {
@@ -191,6 +192,54 @@ export const UNIQUES = {
   barkwhisper: { name: 'Barkwhisper Pendant', slot: 'necklace', ilvl: 20, passive: null, main: 15, subs: { critChance: 2, healPower: 10, moveSpeed: 4 } },
   gravebrand:  { name: 'Gravebrand', slot: 'weapon', ilvl: 30, passive: null, main: 20, subs: { critDmg: 8, lifesteal: 1.6, atkPct: 4.5 } },
 };
+// ---------------------------------------------------------------- Rune Echoes and awakening (Batch C1, approved by Jerico 2026-12-09)
+// Casual rules: no excessive farming. Echoes are not loot (never in LOOT_TABLES / rollDrops).
+export const ECHO_RULES = {
+  chanceNormal: 0.05, chanceBoss: 1,  // extraction chance on a kill (any killer), also before summoning is unlocked
+  maxLevel: 10,
+  xpToNext: L => 15 * L,              // echo XP points from level L to L+1 (total to level 10 = 675)
+  killXp: 1, bossKillXp: 10,          // to each echo in the active slots, per kill (any killer)
+  dupXp: 20, bossDupXp: 60,           // an extraction of an echo already in the roster feeds that echo
+  levelPower: 0.035,                  // +3.5 % echo damage and max HP per level above 1 (level 10 = x1.315)
+  recover: 20,                        // s: a downed echo comes back next to the hero
+  follow: 2.6,                        // m behind the hero (formation slots)
+  leash: 14, teleport: 25,            // m from the hero: drop the target / teleport next to the hero
+  engageRadius: 10, targetMemory: 3,  // echoes attack the hero's last hit target (3 s) or the nearest aggro monster within 10 m of the hero
+  thinkHz: 10,                        // target search rate
+  speedMult: 1.1, sprintMult: 1.5,    // x hero move speed; sprint when farther than 2 x follow
+  maxRigs: 15,                        // monsters + echoes with a rig (MONSTER_RULES.maxActive)
+  viewRadius: 25,                     // monsters within this of the hero, or in a fight, keep their rig before an echo gets one
+};
+// Roles. dps = single-target DPS as a share of the hero's normal-attack DPS (ATK x attack speed x average crit, no buffs),
+// so the share stays the same at every hero level (echo-sim 2026-12-09). Per-hit damage = that DPS spread over `interval`
+// (boss: over its hits and its slam). Echoes do not crit. hp = share of hero max HP.
+// Targets (Jerico 2026-12-09): 1 / 2 / 3 / 4 damage echoes = 10-15 / 20-25 / 30-40 / 40-50 % of hero DPS (echo level 3-10, no Echo power gear).
+export const ECHO_ROLES = {
+  melee:  { name: 'Melee',  dps: 0.095, interval: 1.2, range: 1.9, hp: 0.5 },
+  ranged: { name: 'Ranged', dps: 0.095, interval: 1.6, range: 7, hp: 0.35 },
+  tank:   { name: 'Tank',   dps: 0.05,  interval: 1.4, range: 1.9, hp: 1.2, reduction: 30, taunt: { every: 8, radius: 6, time: 4 } },
+  healer: { name: 'Healer', dps: 0.035, interval: 1.6, range: 6, hp: 0.4, heal: { every: 2.5, pct: 2 } }, // % of the target's max HP: hero below 90 %, else the lowest echo below 70 %
+  boss:   { name: 'Boss',   dps: 0.095, interval: 1.4, range: 2.2, hp: 0.8, slam: { every: 7, radius: 3, mult: 2 } }, // slam = 2 hits' damage on all monsters in radius
+};
+// Echo role by source monster type (all 10 types can give an echo).
+export const ECHO_SOURCES = {
+  puffcap: 'healer', burrbit: 'melee', barkling: 'melee', gloomwisp: 'ranged', graveThrall: 'melee', hexCaller: 'ranged', boneGuard: 'tank',
+  mossback: 'boss', elderBarkling: 'boss', graveKnight: 'boss',
+};
+export const ECHO_LOOK = { color: '#3fd8ff', bossScale: 0.6 };
+// Awakening stages (Jerico 2026-12-09): each needs the level and the boss kill (or the trial). Old saves keep every skill and fork.
+export const AWAKENING = [
+  { id: 'runeKnight',    name: 'Rune Knight',    level: 1,  boss: null,            slots: 3, echoes: 0 },
+  { id: 'runeAwakening', name: 'Rune Awakening', level: 10, boss: 'mossback',      slots: 4, echoes: 1 }, // 4th skill slot + Echo Call
+  { id: 'soulAwakening', name: 'Soul Awakening', level: 20, boss: 'elderBarkling', slots: 4, echoes: 2 },
+  { id: 'runeAscension', name: 'Rune Ascension', level: 30, boss: 'graveKnight',   slots: 4, echoes: 3 },
+  { id: 'runeSovereign', name: 'Rune Sovereign', level: 40, trial: true,           slots: 4, echoes: 4, aura: true }, // 4th echo: subject to the perf check
+];
+// Awakening Trial: a stronger Grave Knight echo, started from the Echoes panel (L40 + Rune Ascension), not in the camp.
+// Loot: the normal Grave Knight table at level 30 (no item level above 30 in C1).
+export const TRIAL = { name: 'Sovereign Echo', base: 'graveKnight', level: 40, hpMult: 1.0, atkMult: 0.85, campDist: 25, failDist: 40, lootLevel: 30 }; // casual: tuned by echo-sim
+export const SKILL_POOL = ['runeforge', 'frenzy', 'rupture', 'echoCall']; // default loadout order; Blink stays on its own button
+
 // Base names by slot for item level 1-9, 10-19, 20+.
 export const ITEM_NAMES = {
   weapon: ['Squire Blade', 'Runesteel Blade', 'Emberbrand Blade'], helmet: ['Leather Cap', 'Warden Helm', 'Ember Helm'],

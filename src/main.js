@@ -11,10 +11,19 @@ import { createCamera } from './camera.js';
 import { derive, mergeMods } from './stats.js';
 import { initSettings } from './settings.js';
 
-const ORDER = ['world', 'hero', 'monsters', 'combat', 'loot', 'audio', 'ui']; // init and update order
+const ORDER = ['world', 'hero', 'monsters', 'echoes', 'combat', 'loot', 'audio', 'ui']; // init and update order
 const errBox = document.getElementById('err');
-const report = (msg) => { errBox.style.display = 'block'; errBox.textContent += msg + '\n'; console.error(msg); };
-window.addEventListener('error', e => report('Error: ' + e.message));
+// The box never takes taps (index.html: pointer-events none) and hides 20 s after the last message; the console keeps every message.
+const report = (msg) => { errBox.style.display = 'block'; errBox.textContent += msg + '\n'; console.error(msg); clearTimeout(errBox._t); errBox._t = setTimeout(() => { errBox.style.display = 'none'; errBox.textContent = ''; }, 20000); };
+// A script from another origin gives only "Script error." (no file, no error object). On iPhone Safari that is a script that Safari
+// or an extension runs in the page, for example when the Share sheet opens. It is not a game error: log it, show it only with ?debug.
+// Every error from the game's own files (same origin) still shows in the box.
+window.addEventListener('error', e => {
+  const own = !!e.error || (e.filename || '').startsWith(location.origin);
+  if (own) return report('Error: ' + e.message);
+  console.warn(`runeblade: error outside the game files ignored: ${e.message} (${e.filename || 'no file'})`);
+  if (location.search.includes('debug')) report(`Note (not a game error, ?debug only): ${e.message} from ${e.filename || 'a script of another origin'}`);
+});
 window.addEventListener('unhandledrejection', e => report('Error: ' + (e.reason?.message || e.reason)));
 const seen = new Set(); // each distinct error message is reported once
 const fail = (key, e) => { const m = `${key}: ${e?.message || e}`; if (!seen.has(m)) { seen.add(m); report(m); } };
@@ -45,7 +54,7 @@ let dirty = true; // draw the next frame even while paused
 
 function resize() {
   const w = window.innerWidth, h = window.innerHeight, P = PRESET[gfx.level], pr = Math.min(window.devicePixelRatio || 1, P.pr);
-  gfx.pr = pr; gfx.bloom = bloom.enabled = P.bloom > 0; // low keeps the composer (OutputPass tone-maps glow sprites too), only bloom is off
+  gfx.pr = pr; gfx.w = w; gfx.h = h; gfx.bloom = bloom.enabled = P.bloom > 0; // low keeps the composer (OutputPass tone-maps glow sprites too), only bloom is off
   renderer.setPixelRatio(pr); renderer.setSize(w, h, false);
   composer.setPixelRatio(pr); composer.setSize(w, h);
   if (P.bloom) bloom.setSize(w * pr * P.bloom, h * pr * P.bloom); // bloom halves its input again; 0.5 = half the screen resolution
@@ -58,6 +67,8 @@ function applyGfx() {
   auto.t0 = 0; auto.lo = auto.hi = 0;
 }
 window.addEventListener('resize', resize); resize();
+// iPhone (home screen app): after a turn the resize event can come before the new size is final. Check the size twice a second.
+setInterval(() => { if (window.innerWidth !== gfx.w || window.innerHeight !== gfx.h) resize(); }, 500);
 let lastQ = game.settings.quality, lastCap = game.settings.fpsCap;
 game.on('settings', s => { if (s.quality !== lastQ) { lastQ = s.quality; applyGfx(); } if (s.fpsCap !== lastCap) { lastCap = s.fpsCap; auto.t0 = 0; } dirty = true; });
 
@@ -133,8 +144,9 @@ function perfTick(now, work) {
   if (now - pf.t < 500) return;
   const i = renderer.info.render, ms = game.monsters, el = now - pf.t;
   let act = 0; for (let k = 0; k < ms.length; k++) if (ms[k].alive && ms[k].obj) act++;
+  const al = game.allies?.list || []; let ech = 0; for (let k = 0; k < al.length; k++) if (al[k].rig) ech++; // echoes with a rig
   perfEl.textContent = `${(pf.n * 1000 / el).toFixed(0)} fps  ${(el / pf.n).toFixed(1)} ms  cpu ${(pf.work / pf.n).toFixed(1)} ms\n` +
-    `calls ${i.calls}  tris ${(i.triangles / 1000).toFixed(0)}k  mon ${act}${game.fxCount !== undefined ? '  fx ' + game.fxCount : ''}\n` +
+    `calls ${i.calls}  tris ${(i.triangles / 1000).toFixed(0)}k  mon ${act}${al.length ? '  echo ' + ech + '/' + al.length : ''}${game.fxCount !== undefined ? '  fx ' + game.fxCount : ''}\n` +
     `${game.settings.quality}${game.settings.quality === 'auto' ? '>' + gfx.level : ''}  pr ${gfx.pr}  cap ${game.settings.fpsCap}`;
   pf.t = now; pf.n = 0; pf.work = 0;
 }

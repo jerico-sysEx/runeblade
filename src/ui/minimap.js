@@ -1,5 +1,6 @@
 // Mini-map: north-up, centred on the hero. Terrain is drawn once to an offscreen canvas (1 px per metre).
 import { SKULL_D, TENT_D } from './icons.js';
+import { ECHO_LOOK } from '../config.js';
 
 const COL = { meadow: [88, 150, 66], forest: [44, 98, 52], ruins: [96, 86, 100] };
 const SIZE = 108; // drawing area in design px (112 minus the 2 px border)
@@ -80,6 +81,15 @@ export function createMinimap(game, canvas, ui) {
       if (x < 2 || y < 2 || x > SIZE - 2 || y > SIZE - 2) continue;
       ctx.beginPath(); ctx.arc(x, y, m.aggro ? 3.4 : 2.8, 0, 7);
       ctx.fillStyle = m.aggro ? '#ff3a2a' : '#e0705a'; ctx.fill();
+      ctx.lineWidth = 1; ctx.strokeStyle = '#000a'; ctx.stroke();
+    }
+    // Rune Echo allies (called echoes, alive and drawn)
+    for (const a of game.allies?.list || []) {
+      if (!a.alive || a.state === 'waiting' || !a.pos) continue;
+      const [x, y] = to(a.pos.x, a.pos.z);
+      if (x < 2 || y < 2 || x > SIZE - 2 || y > SIZE - 2) continue;
+      ctx.beginPath(); ctx.arc(x, y, 3.4, 0, 7);
+      ctx.fillStyle = ECHO_LOOK.color; ctx.fill();
       ctx.lineWidth = 1; ctx.strokeStyle = '#000a'; ctx.stroke();
     }
     // bosses (alive or timer running), clamped to the edge

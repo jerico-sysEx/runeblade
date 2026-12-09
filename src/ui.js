@@ -1,5 +1,5 @@
 // UI module: HUD, touch + keyboard input, mini-map, panels, toasts. See src/CONTRACT.md (ui.js).
-import { AREAS, MONSTERS, SLOTS } from './config.js';
+import { AREAS, MONSTERS, SLOTS, SKILL_POOL } from './config.js';
 import { itemName, itemColor, rarityLabel } from './items.js';
 import { createHud } from './ui/hud.js';
 import { createMinimap } from './ui/minimap.js';
@@ -14,15 +14,19 @@ let G = null, root, probe, hud, mm, input, panels, overlay, area = null;
 const load = (k, def) => { try { return localStorage.getItem(k) ?? def; } catch { return def; } };
 const store = (k, v) => { try { localStorage.setItem(k, String(v)); } catch { /* blocked */ } };
 
+let layoutKey = '', layoutT = 0;
 function layout() {
   const w = window.innerWidth, h = window.innerHeight;
+  const cs = getComputedStyle(probe), px = v => parseFloat(v) || 0, l = px(cs.paddingLeft), r = px(cs.paddingRight), b = px(cs.paddingBottom);
+  const key = [w, h, l, r, b].join();
+  if (key === layoutKey) return;
+  layoutKey = key;
   const s = Math.max(0.75, Math.min(h / 390, w / 844));
   ui.scale = s;
   root.style.width = w / s + 'px'; root.style.height = h / s + 'px'; root.style.transform = `scale(${s})`;
-  const cs = getComputedStyle(probe), px = v => parseFloat(v) || 0;
-  root.style.setProperty('--sl', Math.max(44, px(cs.paddingLeft)) / s + 'px');
-  root.style.setProperty('--sr', Math.max(44, px(cs.paddingRight)) / s + 'px');
-  root.style.setProperty('--sb', Math.max(21, px(cs.paddingBottom)) / s + 'px');
+  root.style.setProperty('--sl', Math.max(44, l) / s + 'px');
+  root.style.setProperty('--sr', Math.max(44, r) / s + 'px');
+  root.style.setProperty('--sb', Math.max(21, b) / s + 'px');
 }
 
 export async function init(game) {
@@ -44,6 +48,18 @@ export async function init(game) {
   layout(); window.addEventListener('resize', layout);
 
   hud = createHud(game); root.appendChild(hud.el);
+  // skill buttons follow progress.loadout(): Echo Call only from Rune Awakening (stage 1); chips follow the active echoes
+  ui.skillIds = [];
+  ui.syncSkills = () => {
+    const p = game.progress, stage = p?.stage?.() ?? 0, lo = p?.loadout?.() || SKILL_POOL;
+    const ids = stage >= 1 ? lo : lo.filter(s => s !== 'echoCall'), key = ids.join();
+    if (key !== ui._skKey) { ui._skKey = key; ui.skillIds = ids; hud.setSkills(ids); }
+  };
+  ui.syncEchoes = () => {
+    const a = game.progress?.activeEchoes?.() || [], key = a.join();
+    if (key !== ui._ecKey) { ui._ecKey = key; hud.setEchoes(a); }
+  };
+  ui.syncSkills(); ui.syncEchoes();
   mm = createMinimap(game, hud.el.querySelector('.mmc'), ui);
   overlay = createOverlay(game, root);
 
@@ -60,7 +76,7 @@ export async function init(game) {
     const b = e.target.closest('[data-a]'); if (!b) return;
     if (b.blur) b.blur();
     const a = b.dataset.a;
-    if (a === 'stats' || a === 'skills' || a === 'menu' || a === 'bag') panels.toggle(a);
+    if (a === 'stats' || a === 'skills' || a === 'menu' || a === 'bag' || a === 'echoes') panels.toggle(a);
     else if (a === 'mmin') mm.zoomBy(0.25);
     else if (a === 'mmout') mm.zoomBy(-0.25);
     else if (a === 'auto') ui.setSetting('autoSkills', !game.settings.autoSkills);
@@ -72,6 +88,8 @@ export async function init(game) {
     if (mm.hitWaystone(x, y)) panels.open('travel');
   });
 
+  game.on('awakening', () => { ui.syncSkills(); ui.syncEchoes(); });
+  game.on('echoes', () => { ui.syncSkills(); ui.syncEchoes(); });
   game.on('levelup', ({ level }) => { overlay.toast(`Level ${level}!`, '+5 stat points'); ui.refreshDots(); });
   game.on('bossSpawn', ({ type }) => overlay.toast(`${MONSTERS[type]?.name || 'A boss'} has appeared`, '', 'boss'));
   game.on('heroDeath', () => { input.unlock(); input.releaseAll(); overlay.showDeath(); });
@@ -89,6 +107,8 @@ export async function init(game) {
 
 export function render(dt) {
   if (!G || !root) return;
+  // iPhone (home screen app): after a turn, the size and the safe-area insets can change after the resize event. Check twice a second, also while paused.
+  const now = performance.now(); if (now - layoutT > 500) { layoutT = now; layout(); }
   input.apply();
   hud.update();
   mm.draw();
@@ -103,5 +123,5 @@ export function render(dt) {
     }
   }
   if (p) hud.setTravel(!G.paused && (G.world?.waystones || []).some(w => Math.hypot(w.x - p.x, w.z - p.z) <= 2.5));
-  if ((G.time * 4 | 0) !== ui._tick) { ui._tick = G.time * 4 | 0; ui.refreshDots(); }
+  if ((G.time * 4 | 0) !== ui._tick) { ui._tick = G.time * 4 | 0; ui.refreshDots(); ui.syncSkills(); ui.syncEchoes(); } // also catches a loadout or echo change that sent no event
 }

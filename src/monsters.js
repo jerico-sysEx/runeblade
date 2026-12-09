@@ -1,9 +1,11 @@
 // Monsters: spawning, pooling, AI, telegraphed attacks, projectiles, tags, death and respawn.
-// Contract: src/CONTRACT.md (game.monsters, 'kill', 'heroHit', 'bossSpawn', 'bossDeath', game.bossTimers, game.inBossFight).
+// Batch C1: ally echoes (game.allies) share the rigs, the rig budget and the push-apart pass; monster targets (m.tgt); the Awakening Trial boss.
+// Contract: src/CONTRACT.md (game.monsters, 'kill', 'heroHit', 'bossSpawn', 'bossDeath', game.bossTimers, game.inBossFight, game.allies, 'trialStart' / 'trialEnd').
 import * as THREE from 'three';
-import { MONSTERS, MONSTER_RULES, monsterHp, monsterAtk, monsterXp } from './config.js';
+import { HERO, MONSTERS, MONSTER_RULES, ECHO_RULES, ECHO_LOOK, TRIAL, monsterHp, monsterAtk, monsterXp } from './config.js';
 import { toScreen } from './fx/project.js';
-import { glowSprite } from './fx/toon.js';
+import { glowSprite, outlineMaterial } from './fx/toon.js';
+import { showHit } from './fx/crit.js';
 import { puffcap, burrbit, mossback, barkling, gloomwisp } from './monsters/builders.js';
 import { loadSkeletons, createSkeletonRig, hasSkeleton } from './monsters/skeletons.js';
 
@@ -34,6 +36,11 @@ const orbs = [], orbFree = [];
 let nextId = 1, refreshT = 0, frame = 0, tagLayerReady = false;
 const perf = { sum: 0, n: 0, last: 0 };
 const V = new THREE.Vector3();
+// allies (echoes): list = game.allies.list (same array for the whole game); cache = one entity per type, reused on a new call
+const allies = [], allyCache = new Map(), downUntil = {}, bodies = [];
+const ALLY_TEL = 0.3, ALLY_REC = 0.35, ALLY_ORB_SPEED = 11, SLOT_ANG = [0.6, -0.6, 1.35, -1.35];
+const TRIAL_TINT = 0x9a5cff;
+let lastHitM = null, lastHitT = -99, allyHead = 0, heroWasAlive = true, travelT = 0, trialM = null, trialQuit = false;
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 const rint = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
@@ -73,6 +80,12 @@ export async function init(g) {
     game.bossTimers[type] = 0;
     addMonster(type, null, spot);
   }
+  // allies and targets (Batch C1)
+  game.allies = { list: allies, sync: syncAllies, recallAll };
+  allyHead = game.hero?.facing || 0;
+  game.on('hit', e => { if (e?.monster) { lastHitM = e.monster; lastHitT = game.time; } }); // the hero's hits only (combat.js)
+  game.on('travel', () => { travelT = 0.25; if (trialM) trialQuit = true; }); // hero.js lands after 0.2 s, then the echoes follow; the trial fails
+  game.on('trialStart', startTrial);
   if (TEST) window.__mon = { game, all, active, perf, avgMs: () => perf.sum / Math.max(1, perf.n), state: () => all.map(m => [m.type, m.level, m.state, m.alive]) };
 }
 
@@ -128,7 +141,7 @@ function addMonster(type, zone, spot) {
   const obj = new THREE.Group(); obj.visible = false; scene.add(obj);
   const m = {
     id: nextId++, type, name: cfg.name, level: 1, boss, obj, pos: obj.position, radius: vis.r, hp: 1, maxHp: 1, alive: true, aggro: false,
-    cfg, vis, zone, spot, home: { x: 0, z: 0 }, cr: Math.min(vis.r * 0.7, 1.0),
+    cfg, vis, zone, spot, home: { x: 0, z: 0 }, cr: Math.min(vis.r * 0.7, 1.0), poolKey: type, atk: 0, tgt: null, tauntT: 0, pri: 3,
     state: 'idle', t: 0, cd: 0, yaw: Math.random() * 6.28, moving: false, mvSpeed: 0, wx: null, wz: 0, wT: rnd(0.5, 3), wStuck: 0,
     kx: 0, kz: 0, stopT: 0, hitT: 0, flash: 0, deathT: 0, respT: 0, recDur: 0.6, strafe: Math.random() < 0.5 ? 1 : -1, strafeT: 0, retT: 0, lastHit: -99,
     rig: null, tag: null, d2: 0, sx: 0, sy: 0, svis: false, atkYaw: 0, anim: null,
@@ -142,7 +155,7 @@ function addMonster(type, zone, spot) {
 function spawnAt(m) {
   const cfg = m.cfg;
   m.level = lvl(cfg);
-  m.maxHp = monsterHp(m.level, cfg.hp); m.hp = m.maxHp;
+  m.maxHp = monsterHp(m.level, cfg.hp); m.hp = m.maxHp; m.atk = monsterAtk(m.level, cfg.atk); m.tgt = null; m.tauntT = 0;
   if (m.spot) { m.home.x = m.spot.x; m.home.z = m.spot.z; }
   else {
     const z = m.zone, w = game.world;
@@ -161,11 +174,14 @@ function spawnAt(m) {
 function hitMonster(m, dmg, opts) {
   if (!m.alive) return;
   dmg = +dmg || 0; opts = opts || {};
+  const ally = opts.ally || null;
+  if (opts.source === 'echo') m._cbSource = null; // combat.js reads _cbSource on 'kill': an echo kill is not a Rupture kill (no Rune Refund / Overforge)
   m.hp -= dmg; m.flash = 0.12; m.hitT = 0.35; m.lastHit = game.time;
   const h = game.hero;
   if (!m.aggro && h && h.alive !== false && h.pos && m.state !== 'return') { m.aggro = true; if (m.state === 'idle') m.state = 'chase'; }
   if (m.hp <= 0) { die(m); return; }
-  if (!m.boss && h?.pos) {
+  if (ally) { if (m.state !== 'return') allyHitSwitch(m, ally); }   // echo hits: no knockback
+  else if (!m.boss && h?.pos) {
     const dx = m.pos.x - h.pos.x, dz = m.pos.z - h.pos.z, d = Math.hypot(dx, dz) || 1, k = opts.crit ? 6 : 4;
     m.kx = dx / d * k; m.kz = dz / d * k;
   }
@@ -173,19 +189,25 @@ function hitMonster(m, dmg, opts) {
 }
 
 function die(m) {
-  m.hp = 0; m.alive = false; m.aggro = false; m.state = 'dead'; m.deathT = 0; m.t = 0;
-  m.respT = m.boss ? m.cfg.respawn : MONSTER_RULES.respawn;
-  if (m.boss) game.bossTimers[m.type] = m.respT;
+  m.hp = 0; m.alive = false; m.aggro = false; m.state = 'dead'; m.deathT = 0; m.t = 0; m.tgt = null; m.tauntT = 0;
+  m.respT = m.trial ? Infinity : m.boss ? m.cfg.respawn : MONSTER_RULES.respawn;
+  if (m.boss && !m.trial) game.bossTimers[m.type] = m.respT;
   if (m.tag) m.tag.el.style.display = 'none';
   if (m.rig?.marker) hideMarkers(m.rig);
   game.emit('kill', { monster: m, xp: monsterXp(m.level, m.boss) });
-  if (m.boss) game.emit('bossDeath', { type: m.type });
+  if (m.trial) { trialM = null; game.emit('trialEnd', { won: true }); } // not a 'bossDeath': no Grave Knight kill
+  else if (m.boss) game.emit('bossDeath', { type: m.type });
+}
+// The trial boss (no respawn) leaves game.monsters after its death animation, or when the trial fails.
+function dropMonster(m) {
+  const i = all.indexOf(m); if (i >= 0) all.splice(i, 1);
+  scene.remove(m.obj);
 }
 
 /* ============================ rigs (pooled visuals) ============================ */
 
 function acquireRig(m) {
-  const pool = pools[m.type] || (pools[m.type] = []);
+  const pool = pools[m.poolKey] || (pools[m.poolKey] = []);
   const rig = pool.pop() || makeRig(m);
   rig.phase = Math.random() * 6; rig.cur = null; rig.flashOn = false;
   return rig;
@@ -207,10 +229,30 @@ function makeRig(m) {
       if (mt.isMeshToonMaterial) rig.toon.push(mt);
     } else if (o.isSprite) rig.sprites.push(o);
   });
-  if (vis.stomp) rig.marker = { circle: makeMarker(false), sector: null };
+  if (m.ally) rig.marker = null; // echoes: no red telegraph markers
+  else if (vis.stomp) rig.marker = { circle: makeMarker(false), sector: null };
   else if (!vis.ranged) rig.marker = { sector: makeMarker(true), circle: null };
-  if (vis.ranged) { rig.charge = glowSprite(vis.orb, 0.1); rig.charge.position.set(0, 1.5, 0.6); rig.charge.visible = false; wrap.add(rig.charge); }
+  if (vis.ranged) { rig.charge = glowSprite(m.ally ? ECHO_LOOK.color : vis.orb, 0.1); rig.charge.position.set(0, 1.5, 0.6); rig.charge.visible = false; wrap.add(rig.charge); }
+  if (m.tint != null) tintRig(rig, m.tint, !!m.ally); // set once per rig: the pools are kept apart by poolKey
   return rig;
+}
+
+// Echo look (emissive tint, outline, glow parts and sprites in ECHO_LOOK.color, no boss aura) or the violet trial boss (emissive only).
+const echoOutlines = new Map();
+function tintRig(rig, color, ally) {
+  rig.tint = new THREE.Color(color).multiplyScalar(0.4);
+  for (const mt of rig.toon) mt.emissive.copy(rig.tint);
+  if (!ally) return;
+  rig.wrap.traverse(o => { if (o.isMesh) o.castShadow = false; }); // echoes cast no shadow (perf: about 13 draw calls per echo)
+  const col = new THREE.Color(color);
+  for (const o of rig.outlines) {
+    let om = echoOutlines.get(o.material);
+    if (!om) { const w = parseFloat(String(o.material.customProgramCacheKey?.() || '').slice(7)); om = w > 0 ? outlineMaterial(w, col.getHex()) : o.material; echoOutlines.set(o.material, om); }
+    o.material = om;
+  }
+  for (const e of rig.mats) if (e.m.isMeshBasicMaterial) e.m.color.copy(col);
+  for (const s of rig.sprites) s.material.color.copy(col);
+  if (rig.aura) { rig.aura.parent?.remove(rig.aura); rig.aura = null; }
 }
 
 function releaseRig(m) {
@@ -220,13 +262,14 @@ function releaseRig(m) {
   rig.fading = false; rig.wrap.scale.set(1, 1, 1); rig.wrap.position.set(0, 0, 0); rig.wrap.rotation.x = 0;
   for (const e of rig.mats) { e.m.transparent = e.tr; e.m.opacity = e.op; e.m.needsUpdate = true; }
   for (const o of rig.outlines) o.visible = true;
+  rig.olOn = undefined;
   for (const s of rig.sprites) s.visible = true;
   if (rig.aura) rig.aura.visible = true;
   if (rig.charge) rig.charge.visible = false;
   setFlash(rig, 0);
   if (rig.curAct) { rig.curAct.stop(); rig.curAct = null; } rig.cur = null;
   if (rig.mixer) rig.mixer.stopAllAction();
-  (pools[m.type] || (pools[m.type] = [])).push(rig);
+  (pools[m.poolKey] || (pools[m.poolKey] = [])).push(rig);
   if (m.tag) { m.tag.el.style.display = 'none'; tagFree.push(m.tag); m.tag = null; }
   m.rig = null; m.obj.visible = false;
 }
@@ -244,10 +287,11 @@ function activate(m) {
 
 function deactivate(m) {
   if (m.alive) { // out of sight: reset
-    m.aggro = false; m.state = 'idle'; m.hp = m.maxHp; m.wx = null; m.kx = m.kz = 0;
+    m.aggro = false; m.state = 'idle'; m.hp = m.maxHp; m.wx = null; m.kx = m.kz = 0; m.tgt = null; m.tauntT = 0;
     m.pos.set(m.home.x, heightAt(m.home.x, m.home.z), m.home.z);
   }
   releaseRig(m);
+  if (m.trial && !m.alive) dropMonster(m);
 }
 
 function play(rig, key, { once = false, ts = 1, fade = 0.2, force = false } = {}) {
@@ -264,7 +308,7 @@ function play(rig, key, { once = false, ts = 1, fade = 0.2, force = false } = {}
 
 function setFlash(rig, v) {
   const on = v > 0; if (!on && !rig.flashOn) return;
-  for (const t of rig.toon) t.emissive.setScalar(v * 0.9);
+  for (const t of rig.toon) { if (rig.tint) t.emissive.copy(rig.tint).addScalar(v * 0.9); else t.emissive.setScalar(v * 0.9); }
   rig.flashOn = on;
 }
 
@@ -318,31 +362,60 @@ function updateHpBar(m) {
 
 /* ============================ projectiles ============================ */
 
-function fireOrb(m, tx, tz) {
+function takeOrb() {
   let o = orbFree.pop();
   if (!o) {
-    if (orbs.length >= MAX_ORBS) return;
+    if (orbs.length >= MAX_ORBS) return null;
     const group = new THREE.Group();
     const core = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
     const glow = glowSprite(0xa77bff, 1.3); group.add(core, glow);
-    scene.add(group); o = { group, glow, x: 0, z: 0, dx: 0, dz: 0, life: 0, dmg: 0, src: null, on: false }; orbs.push(o);
+    scene.add(group); o = { group, glow, x: 0, z: 0, dx: 0, dz: 0, life: 0, dmg: 0, src: null, on: false, ally: null, tgt: null }; orbs.push(o);
   }
+  return o;
+}
+function fireOrb(m, tx, tz) {
+  const o = takeOrb(); if (!o) return;
   const dx = tx - m.pos.x, dz = tz - m.pos.z, d = Math.hypot(dx, dz) || 1;
   o.x = m.pos.x + dx / d * 0.7; o.z = m.pos.z + dz / d * 0.7; o.dx = dx / d * MONSTER_RULES.orbSpeed; o.dz = dz / d * MONSTER_RULES.orbSpeed;
-  o.life = ORB_LIFE; o.src = m; o.dmg = monsterAtk(m.level, m.cfg.atk); o.on = true;
+  o.life = ORB_LIFE; o.src = m; o.dmg = m.atk; o.on = true; o.ally = null; o.tgt = null;
   o.glow.material.color.set(m.vis.orb); o.group.visible = true;
   o.group.position.set(o.x, heightAt(o.x, o.z) + 1.0, o.z);
 }
+// Echo orb (ranged and healer echoes): flies to its target and always hits it while it lives.
+function fireAllyOrb(a, m) {
+  const o = takeOrb(); if (!o) return;
+  o.x = a.pos.x; o.z = a.pos.z; o.life = 2; o.dmg = a.stats.atk; o.src = null; o.ally = a; o.tgt = m; o.on = true;
+  o.glow.material.color.set(ECHO_LOOK.color); o.group.visible = true;
+  o.group.position.set(o.x, heightAt(o.x, o.z) + 1.0, o.z);
+}
+function orbOff(o) { o.on = false; o.group.visible = false; o.ally = null; o.tgt = null; o.src = null; orbFree.push(o); }
 function updateOrbs(dt, t, hero, heroOk) {
   for (const o of orbs) {
     if (!o.on) continue;
-    o.x += o.dx * dt; o.z += o.dz * dt; o.life -= dt;
+    o.life -= dt;
+    if (o.ally) {
+      const m = o.tgt;
+      if (!m.alive || o.life <= 0) { orbOff(o); continue; }
+      const dx = m.pos.x - o.x, dz = m.pos.z - o.z, d2 = dx * dx + dz * dz, rr = m.radius + 0.3;
+      if (d2 <= rr * rr) { allyDeal(o.ally, m, o.dmg); orbOff(o); continue; }
+      const d = Math.sqrt(d2), s = Math.min(ALLY_ORB_SPEED * dt, d);
+      o.x += dx / d * s; o.z += dz / d * s;
+      o.group.position.set(o.x, heightAt(o.x, o.z) + 1.0, o.z);
+      o.glow.scale.setScalar(1.0 + Math.sin(t * 14) * 0.12);
+      continue;
+    }
+    o.x += o.dx * dt; o.z += o.dz * dt;
     o.group.position.set(o.x, heightAt(o.x, o.z) + 1.0, o.z);
     o.glow.scale.setScalar(1.3 + Math.sin(t * 14) * 0.15);
     let hit = false;
     if (heroOk) { const dx = hero.pos.x - o.x, dz = hero.pos.z - o.z; hit = dx * dx + dz * dz < (0.4 + (hero.radius || 0.6)) * (0.4 + (hero.radius || 0.6)); }
     if (hit) game.emit('heroHit', { dmg: o.dmg, source: o.src });
-    if (hit || o.life <= 0) { o.on = false; o.group.visible = false; orbFree.push(o); }
+    else for (const a of allies) { // orbs can hit echoes too
+      if (!a.alive || !a.rig) continue;
+      const dx = a.pos.x - o.x, dz = a.pos.z - o.z, r = 0.4 + a.radius;
+      if (dx * dx + dz * dz < r * r) { a.hurt(o.dmg, o.src); hit = true; break; }
+    }
+    if (hit || o.life <= 0) orbOff(o);
   }
 }
 
@@ -373,9 +446,9 @@ function moveToward(m, tx, tz, sp, dt, face = true) {
 
 function toReturn(m) { m.aggro = false; m.state = 'return'; m.retT = 0; m.wx = null; if (m.rig) hideMarkers(m.rig); }
 
-function startWindup(m, hero) {
+function startWindup(m, tx, tz) {
   m.state = 'windup'; m.t = 0;
-  const dx = hero.pos.x - m.pos.x, dz = hero.pos.z - m.pos.z;
+  const dx = tx - m.pos.x, dz = tz - m.pos.z;
   m.yaw = Math.atan2(dx, dz); m.atkYaw = m.yaw;
   m.tel = m.boss ? MONSTER_RULES.bossTelegraph : MONSTER_RULES.telegraph;
   game.emit('telegraph', { boss: m.boss, monster: m });
@@ -393,26 +466,41 @@ function startWindup(m, hero) {
   if (rig.charge) rig.charge.visible = true;
 }
 
+// true when a body (x, z, radius r) is inside the attack's sector or stomp circle
+function inReach(m, x, z, r) {
+  const dx = x - m.pos.x, dz = z - m.pos.z, d = Math.hypot(dx, dz);
+  let ok = d <= m.reach + r * 0.5;
+  if (ok && !m.vis.stomp) { // sector: 112 degrees plus a little slack
+    let a = Math.atan2(dx, dz) - m.atkYaw; a = Math.abs(Math.atan2(Math.sin(a), Math.cos(a)));
+    ok = a <= Math.PI * 0.31 + 0.17 || d < m.radius + r;
+  }
+  return ok;
+}
+
 function resolveAttack(m, hero, heroOk) {
   const rig = m.rig;
   if (rig.charge) rig.charge.visible = false;
-  if (m.vis.ranged) { if (heroOk) fireOrb(m, hero.pos.x, hero.pos.z); return; }
-  if (!heroOk) return;
-  const dx = hero.pos.x - m.pos.x, dz = hero.pos.z - m.pos.z, d = Math.hypot(dx, dz);
-  let ok = d <= m.reach + (hero.radius || 0.6) * 0.5;
-  if (ok && !m.vis.stomp) { // sector: 112 degrees plus a little slack
-    let a = Math.atan2(dx, dz) - m.atkYaw; a = Math.abs(Math.atan2(Math.sin(a), Math.cos(a)));
-    ok = a <= Math.PI * 0.31 + 0.17 || d < m.radius + (hero.radius || 0.6);
+  if (m.vis.ranged) {
+    const tg = m.tgt;
+    if (tg && tg.alive) fireOrb(m, tg.pos.x, tg.pos.z); else if (heroOk) fireOrb(m, hero.pos.x, hero.pos.z);
+    return;
   }
-  if (ok) game.emit('heroHit', { dmg: monsterAtk(m.level, m.cfg.atk), source: m });
+  // the sector / stomp hits everyone inside it: the hero and the echoes
+  if (heroOk && inReach(m, hero.pos.x, hero.pos.z, hero.radius || 0.6)) game.emit('heroHit', { dmg: m.atk, source: m });
+  for (const a of allies) if (a.alive && a.rig && inReach(m, a.pos.x, a.pos.z, a.radius)) a.hurt(m.atk, m);
 }
 
 function simulate(m, dt, hero, heroOk) {
   m.moving = false;
   m.cd -= dt; m.hitT -= dt; m.flash -= dt;
+  if (m.tauntT > 0) m.tauntT -= dt;
+  if (m.tgt && (!m.tgt.alive || !m.tgt.rig)) { m.tgt = null; m.tauntT = 0; } // a downed, waiting or removed echo: back to the hero
   if (m.kx || m.kz) { tryMove(m, m.kx * dt, m.kz * dt); const f = Math.exp(-9 * dt); m.kx *= f; m.kz *= f; if (Math.abs(m.kx) + Math.abs(m.kz) < 0.05) m.kx = m.kz = 0; }
   const sp = m.cfg.speed, hx = heroOk ? hero.pos.x : 0, hz = heroOk ? hero.pos.z : 0;
-  const dx = hx - m.pos.x, dz = hz - m.pos.z, d = Math.hypot(dx, dz);
+  const dx = hx - m.pos.x, dz = hz - m.pos.z, d = Math.hypot(dx, dz); // the hero: sight aggro and leash
+  // the target: an echo (m.tgt) or the hero
+  const tg = m.tgt, tx = tg ? tg.pos.x : hx, tz = tg ? tg.pos.z : hz;
+  const tdx = tg ? tx - m.pos.x : dx, tdz = tg ? tz - m.pos.z : dz, td = tg ? Math.hypot(tdx, tdz) : d;
   const hmx = m.pos.x - m.home.x, hmz = m.pos.z - m.home.z, dHome = Math.hypot(hmx, hmz);
   const interval = (m.boss ? MONSTER_RULES.bossInterval : MONSTER_RULES.attackInterval) * (m.vis.ranged ? 1.4 : 1);
 
@@ -435,23 +523,23 @@ function simulate(m, dt, hero, heroOk) {
       break;
     }
     case 'chase': {
-      if (!heroOk || dHome > MONSTER_RULES.leash || d > m.cfg.aggro * 2 + 6) { toReturn(m); break; }
-      const hr = hero.radius || 0.6;
+      if (!heroOk || (!m.trial && (dHome > MONSTER_RULES.leash || d > m.cfg.aggro * 2 + 6))) { toReturn(m); break; } // the trial boss never returns
+      const hr = tg ? tg.radius : hero.radius || 0.6;
       if (m.vis.ranged) {
-        if (m.cd <= 0 && d <= 10) { startWindup(m, hero); break; }
-        turn(m, Math.atan2(dx, dz), dt);
-        if (d > 8) moveToward(m, hx, hz, sp, dt);
-        else if (d < 5.5) { const k = sp * 0.7 * dt / (d || 1); tryMove(m, -dx * k, -dz * k); m.moving = true; m.mvSpeed = sp * 0.7; }
+        if (m.cd <= 0 && td <= 10) { startWindup(m, tx, tz); break; }
+        turn(m, Math.atan2(tdx, tdz), dt);
+        if (td > 8) moveToward(m, tx, tz, sp, dt);
+        else if (td < 5.5) { const k = sp * 0.7 * dt / (td || 1); tryMove(m, -tdx * k, -tdz * k); m.moving = true; m.mvSpeed = sp * 0.7; }
         else {
           m.strafeT -= dt; if (m.strafeT <= 0) { m.strafeT = rnd(1.5, 3); m.strafe = -m.strafe; }
-          const k = sp * 0.35 * dt / (d || 1); tryMove(m, -dz * k * m.strafe, dx * k * m.strafe); m.moving = true; m.mvSpeed = sp * 0.35;
+          const k = sp * 0.35 * dt / (td || 1); tryMove(m, -tdz * k * m.strafe, tdx * k * m.strafe); m.moving = true; m.mvSpeed = sp * 0.35;
         }
       } else {
         const stop = m.vis.stomp ? m.vis.stomp - 0.5 : m.radius + hr + 1.0;
-        if (d <= stop) {
-          turn(m, Math.atan2(dx, dz), dt);
-          if (m.cd <= 0) startWindup(m, hero);
-        } else moveToward(m, hx, hz, sp, dt);
+        if (td <= stop) {
+          turn(m, Math.atan2(tdx, tdz), dt);
+          if (m.cd <= 0) startWindup(m, tx, tz);
+        } else moveToward(m, tx, tz, sp, dt);
       }
       break;
     }
@@ -488,31 +576,394 @@ function simulate(m, dt, hero, heroOk) {
   }
 }
 
+/* ============================ allies (Rune Echoes) ============================ */
+
+// game.allies.sync(specs): specs = [{ type, role, level, stats }] from echoes.js (once per second and on changes). Adds, removes and updates by type.
+function syncAllies(specs) {
+  specs = Array.isArray(specs) ? specs : [];
+  for (let i = allies.length - 1; i >= 0; i--) if (!specs.some(s => s.type === allies[i].type)) removeAlly(i);
+  specs.forEach((s, idx) => {
+    if (!s?.stats) return;
+    let a = allies.find(q => q.type === s.type), isNew = false;
+    if (!a) { a = allyCache.get(s.type) || makeAlly(s.type); if (!a) return; allyCache.set(s.type, a); isNew = true; }
+    a.role = s.role; a.level = s.level; a.stats = s.stats; a.slot = idx;
+    const mh = Math.max(1, s.stats.maxHp || 1);
+    if (isNew) { a.maxHp = mh; addAlly(a); }
+    else if (mh !== a.maxHp) { const r = a.hp / a.maxHp; a.maxHp = mh; if (a.alive) a.hp = Math.max(1, mh * r); } // gear / level change: same HP share
+  });
+  allies.sort((p, q) => p.slot - q.slot);
+  refreshT = 0; // rigs at once
+}
+
+function makeAlly(type) {
+  const cfg = MONSTERS[type], vis = VIS[type]; if (!cfg || !vis) return null;
+  const boss = cfg.kind === 'boss', sc = boss ? ECHO_LOOK.bossScale : 1;
+  const obj = new THREE.Group(); obj.visible = false; obj.scale.setScalar(sc); scene.add(obj);
+  const a = {
+    id: nextId++, type, role: null, level: 1, obj, pos: obj.position, radius: vis.r * sc, hp: 1, maxHp: 1, alive: true, state: 'waiting', recoverT: 0,
+    ally: true, cfg, vis, boss, poolKey: 'ally:' + type, tint: ECHO_LOOK.color, cr: Math.min(vis.r * sc * 0.7, 1.0), noRig: !!vis.sk && !hasSkeleton(type),
+    stats: null, tgt: null, act: null, slamNext: false, t: 0, cd: 0, slamT: 0, tauntT: 0, healT: 0, thinkT: 0, holdT: 0, stuckT: 0, slot: 0, want: false,
+    yaw: 0, moving: false, mvSpeed: 0, hitT: 0, flash: 0, stopT: 0, deathT: 0, rig: null, tag: null,
+  };
+  a.hurt = (dmg, src) => hurtAlly(a, dmg, src);
+  return a;
+}
+
+function addAlly(a) {
+  const left = (downUntil[a.type] || 0) - game.time; // downed when it was sent away: the recovery time goes on (no revive by a re-call)
+  delete downUntil[a.type];
+  a.tgt = null; a.act = null; a.holdT = 0; a.stuckT = 0; a.hitT = a.flash = 0;
+  a.cd = 0.5; a.slamT = (a.stats.slam?.every || 0) * 0.5; a.tauntT = 1; a.healT = 1; a.thinkT = Math.random() / ECHO_RULES.thinkHz;
+  if (left > 0) { a.alive = false; a.hp = 0; a.state = 'downed'; a.recoverT = left; }
+  else { a.alive = true; a.hp = a.maxHp; a.state = 'waiting'; a.recoverT = 0; }
+  allies.push(a);
+}
+
+function removeAlly(i) {
+  const a = allies[i];
+  if (a.state === 'downed' && a.recoverT > 0) downUntil[a.type] = game.time + a.recoverT;
+  if (a.rig) releaseRig(a);
+  clearTargets(a); a.tgt = null; a.act = null;
+  allies.splice(i, 1);
+}
+
+// A rig became free for a waiting echo: it appears next to the hero with a short glow.
+function activateAlly(a) {
+  const rig = a.rig = acquireRig(a);
+  a.obj.add(rig.wrap); a.obj.visible = true;
+  a.act = null; a.hitT = 0; a.flash = 0;
+  if (a.state === 'waiting') a.state = 'follow';
+  placeAlly(a);
+}
+
+// Next to the hero (its formation slot, else a free spot around the hero), with the appear glow.
+function placeAlly(a) {
+  const h = game.hero; if (!h?.pos) return;
+  const ang = SLOT_ANG[a.slot % SLOT_ANG.length], f = ECHO_RULES.follow;
+  let x = h.pos.x + Math.sin(allyHead + ang) * f, z = h.pos.z + Math.cos(allyHead + ang) * f;
+  const w = game.world;
+  for (let k = 0; k < 8 && w?.blocked?.(x, z, a.cr); k++) { const an = k * 0.785 + a.slot; x = h.pos.x + Math.sin(an) * 1.6; z = h.pos.z + Math.cos(an) * 1.6; }
+  if (w?.blocked?.(x, z, a.cr)) { x = h.pos.x; z = h.pos.z; }
+  a.pos.set(x, heightAt(x, z), z);
+  a.yaw = allyHead + Math.PI; a.tgt = null; a.act = null; a.stuckT = 0;
+  if (a.rig?.charge) a.rig.charge.visible = false;
+  fxGlow(a.pos, 1.8, 0.5);
+}
+
+// game.allies.recallAll(): every echo that is up comes back next to the hero (also on travel and hero respawn).
+function recallAll() {
+  for (const a of allies) {
+    if (a.state === 'downed') continue;
+    clearTargets(a);
+    if (a.rig) { placeAlly(a); a.state = 'follow'; }
+  }
+}
+
+function clearTargets(a) { for (const m of active) if (m.tgt === a) { m.tgt = null; m.tauntT = 0; } }
+
+// An echo hit a monster: the echo becomes its target when the current target is more than 2 m farther away (not while taunted).
+function allyHitSwitch(m, a) {
+  if (m.tgt === a || m.tauntT > 0 || !a.alive || !a.rig) return;
+  const h = game.hero, cur = m.tgt ? m.tgt.pos : (h?.pos && h.alive !== false ? h.pos : null);
+  const da = Math.hypot(a.pos.x - m.pos.x, a.pos.z - m.pos.z);
+  if (!cur || da + 2 < Math.hypot(cur.x - m.pos.x, cur.z - m.pos.z)) m.tgt = a;
+}
+
+function hurtAlly(a, dmg, src) {
+  if (!a.alive || !a.rig) return;
+  const red = a.stats?.reduction || 0;
+  a.hp -= Math.max(1, Math.round((+dmg || 0) * (1 - red / 100)));
+  a.flash = 0.12; a.hitT = 0.3;
+  if (a.hp <= 0) downAlly(a);
+}
+
+function downAlly(a) {
+  a.hp = 0; a.alive = false; a.state = 'downed'; a.recoverT = ECHO_RULES.recover; a.deathT = 0; a.t = 0;
+  a.act = null; a.tgt = null; a.moving = false;
+  if (a.rig?.charge) a.rig.charge.visible = false;
+  clearTargets(a);
+  game.emit('echoDown', { type: a.type });
+}
+
+function reviveAlly(a) {
+  a.alive = true; a.hp = a.maxHp; a.state = 'waiting'; a.holdT = 0; a.cd = 0.5;
+  refreshT = 0; // a rig at once (when one is free): it appears next to the hero
+  game.emit('echoBack', { type: a.type });
+}
+
+const heroSpeed = () => HERO.moveSpeed * (1 + (game.stats?.moveSpeed || 0) / 100);
+const isMelee = a => a.role === 'melee' || a.role === 'tank' || a.role === 'boss';
+const reachOf = (a, m) => a.stats.range + m.radius * (isMelee(a) ? 0.8 : 1);
+
+// Target choice (thinkHz): the hero's last hit target (targetMemory s, within leash of the hero), else the current target while it
+// still fights near the hero, else the nearest aggro monster within engageRadius of the hero, else none (follow).
+const nearHero = (m, hx, hz, r2) => !!m && m.alive && !!m.rig && (m.pos.x - hx) ** 2 + (m.pos.z - hz) ** 2 <= r2;
+function think(a, hero, heroOk) {
+  if (!heroOk) { a.tgt = null; return; }
+  const R = ECHO_RULES, L2 = R.leash * R.leash, hx = hero.pos.x, hz = hero.pos.z;
+  if (game.time - lastHitT <= R.targetMemory && nearHero(lastHitM, hx, hz, L2)) { a.tgt = lastHitM; return; }
+  if (nearHero(a.tgt, hx, hz, L2) && a.tgt.aggro && a.tgt.state !== 'return') return;
+  let best = null, bd = R.engageRadius * R.engageRadius;
+  for (const m of active) {
+    if (!m.alive || !m.aggro || m.state === 'return') continue;
+    const d2 = (m.pos.x - hx) ** 2 + (m.pos.z - hz) ** 2;
+    if (d2 <= bd) { bd = d2; best = m; }
+  }
+  a.tgt = best;
+}
+
+function simAlly(a, dt, hero, heroOk) {
+  const R = ECHO_RULES, st = a.stats;
+  a.moving = false; a.hitT -= dt; a.flash -= dt; a.cd -= dt; a.slamT -= dt; a.tauntT -= dt; a.healT -= dt;
+  const hx = hero.pos.x, hz = hero.pos.z, dh2 = (a.pos.x - hx) ** 2 + (a.pos.z - hz) ** 2;
+  if (dh2 > R.teleport * R.teleport) { placeAlly(a); a.state = 'follow'; return; }
+  if ((a.thinkT -= dt) <= 0) { a.thinkT += 1 / R.thinkHz; think(a, hero, heroOk); }
+  if (a.tgt && !a.tgt.alive) a.tgt = null;
+  if (a.role === 'healer' && st.heal && a.healT <= 0) { a.healT = st.heal.every; heal(a, hero, heroOk); }
+  // attack in progress: stand, face the target, hit at the end of the windup
+  if (a.act === 'windup') {
+    a.t += dt; if (a.tgt) turn(a, Math.atan2(a.tgt.pos.x - a.pos.x, a.tgt.pos.z - a.pos.z), dt);
+    if (a.t >= ALLY_TEL) { resolveAlly(a); a.act = 'recover'; a.t = 0; }
+    return;
+  }
+  if (a.act === 'recover') { a.t += dt; if (a.t < ALLY_REC) return; a.act = null; }
+  const sp = heroSpeed() * R.speedMult, ox = a.pos.x, oz = a.pos.z;
+  let want = 0; // intended step, for the stuck check
+  const m = a.tgt;
+  if (m) {
+    a.state = 'engage';
+    const dx = m.pos.x - a.pos.x, dz = m.pos.z - a.pos.z, d = Math.hypot(dx, dz), reach = reachOf(a, m);
+    if (d > reach) { const s = d > reach + 4 ? sp * R.sprintMult : sp; moveToward(a, m.pos.x, m.pos.z, s, dt); want = s * dt; }
+    else if (!isMelee(a) && d < reach * 0.5) { const k = sp * 0.7 * dt / (d || 1); tryMove(a, -dx * k, -dz * k); a.moving = true; a.mvSpeed = sp * 0.7; turn(a, Math.atan2(dx, dz), dt); }
+    else turn(a, Math.atan2(dx, dz), dt);
+    if (d <= reach + 0.5) {
+      if (a.role === 'boss' && st.slam && a.slamT <= 0) startAllyAtk(a, true);
+      else if (a.cd <= 0) startAllyAtk(a, false);
+    }
+    if (a.role === 'tank' && st.taunt && a.tauntT <= 0 && d <= reach + 2) { a.tauntT = st.taunt.every; taunt(a); }
+  } else {
+    a.state = 'follow';
+    const ang = SLOT_ANG[a.slot % SLOT_ANG.length];
+    const sx = hx + Math.sin(allyHead + ang) * R.follow, sz = hz + Math.cos(allyHead + ang) * R.follow;
+    const d = Math.hypot(sx - a.pos.x, sz - a.pos.z);
+    if (d > 0.35) { const s = d > R.follow * 2 ? sp * R.sprintMult : Math.min(sp, 1.2 + d * 3); moveToward(a, sx, sz, s, dt); want = s * dt; }
+    else turn(a, allyHead + Math.PI, dt, 4); // idle: face where the hero faces
+  }
+  // stuck behind a tree or a rock (moved less than a fifth of the step for 1.5 s) and away from the hero: appear next to the hero
+  if (want > 0 && Math.abs(a.pos.x - ox) + Math.abs(a.pos.z - oz) < want * 0.2) a.stuckT += dt; else a.stuckT = 0;
+  if (a.stuckT > 1.5 && dh2 > 25) { placeAlly(a); a.state = 'follow'; }
+}
+
+function startAllyAtk(a, slam) {
+  a.act = 'windup'; a.t = 0; a.slamNext = slam;
+  if (slam) a.slamT = a.stats.slam.every; else a.cd = a.stats.interval; // the slam comes on top of the normal hits (echoStats splits the DPS that way)
+  const rig = a.rig;
+  if (rig.sk) play(rig, 'atk', { once: true, ts: Math.max(0.3, (rig.clipDur || 1) * 0.45 / ALLY_TEL), fade: 0.1, force: true });
+}
+
+function resolveAlly(a) {
+  const st = a.stats, m = a.tgt;
+  if (a.slamNext) { // boss echo: hits every monster in the circle
+    a.slamNext = false;
+    const r = st.slam.radius;
+    for (const q of active) if (q.alive && (q.pos.x - a.pos.x) ** 2 + (q.pos.z - a.pos.z) ** 2 <= (r + q.radius) ** 2) allyDeal(a, q, st.atk * st.slam.mult);
+    fxRing(a.pos, r, 0.45);
+    return;
+  }
+  if (!m || !m.alive) return;
+  if (!isMelee(a)) { fireAllyOrb(a, m); return; }
+  const reach = reachOf(a, m) + 0.8;
+  if ((m.pos.x - a.pos.x) ** 2 + (m.pos.z - a.pos.z) ** 2 <= reach * reach) allyDeal(a, m, st.atk);
+}
+
+// Tank: monsters within taunt.radius target the tank for taunt.time s.
+function taunt(a) {
+  const tt = a.stats.taunt, r2 = tt.radius * tt.radius;
+  for (const m of active) {
+    if (!m.alive || m.state === 'return' || (m.pos.x - a.pos.x) ** 2 + (m.pos.z - a.pos.z) ** 2 > r2) continue;
+    m.tgt = a; m.tauntT = tt.time;
+    if (!m.aggro) { m.aggro = true; if (m.state === 'idle') m.state = 'chase'; }
+  }
+  fxRing(a.pos, tt.radius, 0.35);
+}
+
+// Healer: the hero below 90 % (combat.js adds 'echoHeal'), else the lowest echo below 70 %. heal.pct = % of the target's max HP.
+function heal(a, hero, heroOk) {
+  const H = a.stats.heal, maxHp = game.stats?.maxHp || 0;
+  if (heroOk && maxHp && hero.hp < maxHp * 0.9) { game.emit('echoHeal', { amount: maxHp * H.pct / 100 }); fxGlow(hero.pos, 1.4, 0.6); return; }
+  let low = null;
+  for (const b of allies) if (b.alive && b.rig && b.hp < b.maxHp * 0.7 && (!low || b.hp / b.maxHp < low.hp / low.maxHp)) low = b;
+  if (low) { low.hp = Math.min(low.maxHp, low.hp + low.maxHp * H.pct / 100); fxGlow(low.pos, 1.2, 0.6); }
+}
+
+function allyDeal(a, m, dmg) {
+  if (!m.alive) return;
+  dmg = Math.max(1, Math.round(dmg));
+  m.hit(dmg, { source: 'echo', ally: a });
+  echoNumber(m, dmg);
+}
+
+// Small echo damage numbers in ECHO_LOOK.color; only with the damage-number setting 'all' (echo hits never crit).
+function echoNumber(m, dmg) {
+  const dn = game.settings?.dmgNumbers;
+  if (dn === 'off' || dn === 'crits' || dn === false || !game.layer || !game.camera) return;
+  const s = toScreen(V.set(m.pos.x, m.pos.y + Math.max(0.8, (m.radius || 0.5) * 2) * 1.6, m.pos.z));
+  if (!s.visible) return;
+  showHit(game.layer, s.x + (Math.random() - 0.5) * 30, s.y, dmg);
+  const el = game.layer.lastElementChild;
+  if (el?.className === 'dmg') { el.style.color = ECHO_LOOK.color; el.style.fontSize = '13px'; }
+}
+
+function animateAlly(a, dt) {
+  const rig = a.rig;
+  rig.wrap.rotation.y = a.yaw;
+  if (rig.sk) {
+    const key = a.act ? 'atk' : a.hitT > 0 ? 'hit' : a.moving ? (a.mvSpeed > 3.2 ? 'run' : 'walk') : a.state === 'engage' ? 'combat' : 'idle';
+    if (key !== 'atk') play(rig, key, { once: key === 'hit', ts: (key === 'run' || key === 'walk') ? THREE.MathUtils.clamp(a.mvSpeed / 3, 0.6, 1.6) : 1, fade: key === 'hit' ? 0.05 : 0.2 });
+    rig.mixer.update(dt);
+  } else {
+    rig.phase += dt * (a.moving ? 1.7 : 0.7);
+    rig.build.update(rig.phase);
+    const w = a.act === 'windup' ? Math.min(1, a.t / ALLY_TEL) : 0, s = a.act === 'recover' ? Math.max(0, 1 - a.t / 0.3) : 0, wr = rig.wrap;
+    if (a.vis.ranged) { wr.rotation.x = 0; wr.position.z = 0; wr.scale.setScalar(1 + 0.18 * w - 0.1 * s); }
+    else { wr.rotation.x = -0.3 * w + 0.5 * s; wr.position.z = 0.8 * s - 0.15 * w; wr.scale.set(1 + 0.08 * w, 1 - 0.12 * w, 1 + 0.08 * w); }
+  }
+  if (rig.charge) { const on = a.act === 'windup'; rig.charge.visible = on; if (on) rig.charge.scale.setScalar(0.1 + 0.9 * Math.min(1, a.t / ALLY_TEL)); }
+  setFlash(rig, Math.max(0, a.flash) / 0.12);
+}
+
+/* ---------------------------- echo effects (pooled: rings for slam / taunt, glows for appear / heal) ---------------------------- */
+
+const rings = [], glows = [];
+let ringGeo = null;
+function fxSlot(list, make) {
+  for (const f of list) if (f.t >= f.dur) return f;
+  if (list.length < 6) { const f = make(); list.push(f); return f; }
+  let o = list[0]; for (const f of list) if (f.t / f.dur > o.t / o.dur) o = f; // the oldest one
+  return o;
+}
+function fxRing(pos, radius, dur) {
+  const f = fxSlot(rings, () => {
+    ringGeo ||= new THREE.RingGeometry(0.82, 1, 40);
+    const mesh = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: ECHO_LOOK.color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+    mesh.rotation.x = -Math.PI / 2; mesh.renderOrder = 4; mesh.visible = false; scene.add(mesh);
+    return { obj: mesh, t: 1, dur: 1, size: 1, follow: null };
+  });
+  f.t = 0; f.dur = dur; f.size = radius; f.follow = null;
+  f.obj.position.set(pos.x, heightAt(pos.x, pos.z) + 0.1, pos.z); f.obj.visible = true;
+}
+function fxGlow(pos, size, dur) {
+  const f = fxSlot(glows, () => {
+    const s = glowSprite(ECHO_LOOK.color, 1); s.visible = false; scene.add(s);
+    return { obj: s, t: 1, dur: 1, size: 1, follow: null };
+  });
+  f.t = 0; f.dur = dur; f.size = size; f.follow = pos; f.obj.visible = true;
+}
+function updateFx(dt) {
+  for (const f of rings) {
+    if (f.t >= f.dur) continue;
+    f.t += dt; const k = Math.min(1, f.t / f.dur);
+    f.obj.scale.setScalar(f.size * (0.35 + 0.65 * k)); f.obj.material.opacity = 0.9 * (1 - k);
+    if (k >= 1) f.obj.visible = false;
+  }
+  for (const f of glows) {
+    if (f.t >= f.dur) continue;
+    f.t += dt; const k = Math.min(1, f.t / f.dur), p = f.follow;
+    f.obj.position.set(p.x, p.y + 0.8 + 0.6 * k, p.z);
+    f.obj.scale.setScalar(f.size * (0.6 + 0.8 * k)); f.obj.material.opacity = 1 - k;
+    if (k >= 1) f.obj.visible = false;
+  }
+}
+
+/* ============================ Awakening Trial ============================ */
+
+// 'trialStart' (echoes.js): one TRIAL boss about 7 m in front of the hero on free ground; aggro on the hero, no respawn, no leash return.
+function startTrial() {
+  const h = game.hero, type = TRIAL.base, vis = VIS[type], cfg = MONSTERS[type];
+  if (trialM) return;
+  if (!h?.pos || !vis || !cfg || (vis.sk && !hasSkeleton(type))) { game.emit('trialEnd', { won: false }); return; }
+  const cr = Math.min(vis.r * 0.7, 1.0), w = game.world, f = h.facing || 0;
+  let x = h.pos.x, z = h.pos.z, found = false;
+  for (const da of [0, 0.5, -0.5, 1, -1, 1.6, -1.6, 2.4, -2.4, Math.PI]) {
+    for (const r of [7, 5.5, 8.5]) {
+      const nx = h.pos.x - Math.sin(f + da) * r, nz = h.pos.z - Math.cos(f + da) * r; // facing 0 = -z
+      if (!w?.blocked?.(nx, nz, cr)) { x = nx; z = nz; found = true; break; }
+    }
+    if (found) break;
+  }
+  const m = addMonster(type, null, { x, z });
+  m.trial = true; m.poolKey = 'trial'; m.tint = TRIAL_TINT; m.name = TRIAL.name; m.level = TRIAL.level;
+  m.maxHp = Math.round(monsterHp(TRIAL.level, cfg.hp) * TRIAL.hpMult); m.hp = m.maxHp;
+  m.atk = Math.round(monsterAtk(TRIAL.level, cfg.atk) * TRIAL.atkMult);
+  m.aggro = true; m.state = 'chase'; m.respT = Infinity; m.cd = 1.5;
+  m.yaw = Math.atan2(h.pos.x - x, h.pos.z - z);
+  trialM = m; refreshT = 0;
+}
+
+// Hero death, 'travel' or the hero farther than TRIAL.failDist: the boss is removed.
+function failTrial() {
+  const m = trialM; if (!m) return;
+  trialM = null;
+  m.alive = false; m.aggro = false; m.state = 'dead'; m.tgt = null;
+  if (m.rig) { releaseRig(m); const i = active.indexOf(m); if (i >= 0) active.splice(i, 1); }
+  dropMonster(m);
+  game.emit('trialEnd', { won: false });
+}
+
 /* ============================ frame update ============================ */
 
+// Rig budget (ECHO_RULES.maxRigs for monsters + echoes). Priority 1: monsters that are dying, in a fight (aggro, the trial boss)
+// or within viewRadius of the hero, nearest first. Priority 2: echoes (no free rig = 'waiting'). Priority 3: the other monsters
+// within activeRadius, nearest first. +3 m hysteresis for a monster that has a rig; an echo that lost its rig waits 1 s.
+// So an echo never takes the rig of a visible or fighting monster. With no echoes: the nearest monsters, fighting and dying ones first.
+const byPri = (a, b) => (a.pri - b.pri) || (a.d2 - b.d2);
 function refreshActive(rx, rz) {
-  const R = MONSTER_RULES.activeRadius;
+  const R = MONSTER_RULES.activeRadius, VR = ECHO_RULES.viewRadius, N = ECHO_RULES.maxRigs;
   cand.length = 0;
   for (const m of all) {
     if (m.state === 'dead' && !m.rig) continue;
-    const dx = m.pos.x - rx, dz = m.pos.z - rz, lim = m.rig ? R + 3 : R;
+    const dx = m.pos.x - rx, dz = m.pos.z - rz, lim = m.rig ? R + 3 : R, vr = m.rig ? VR + 3 : VR;
     m.d2 = dx * dx + dz * dz;
-    if (m.d2 <= lim * lim) cand.push(m);
+    if (m.d2 > lim * lim) continue;
+    m.pri = m.state === 'dead' || m.aggro || m.trial || m.d2 <= vr * vr ? 1 : 3;
+    cand.push(m);
   }
-  cand.sort((a, b) => a.d2 - b.d2);
-  const keep = Math.min(cand.length, MONSTER_RULES.maxActive);
-  for (let i = 0; i < keep; i++) cand[i].stamp = frame;
-  for (let i = active.length - 1; i >= 0; i--) if (active[i].stamp !== frame) { deactivate(active[i]); active.splice(i, 1); }
-  for (let i = 0; i < keep; i++) if (!cand[i].rig) { activate(cand[i]); active.push(cand[i]); }
+  cand.sort(byPri);
+  let used = 0, i = 0;
+  for (; i < cand.length && cand[i].pri === 1; i++) if (used < N) { cand[i].stamp = frame; used++; }
+  for (const a of allies) {
+    a.want = false;
+    if (a.noRig || (!a.rig && (a.state === 'downed' || a.holdT > 0))) continue;
+    if (used < N) { a.want = true; used++; }
+  }
+  for (; i < cand.length && used < N; i++, used++) cand[i].stamp = frame;
+  for (let k = active.length - 1; k >= 0; k--) if (active[k].stamp !== frame) { deactivate(active[k]); active.splice(k, 1); }
+  for (const a of allies) {
+    if (a.want && !a.rig) activateAlly(a);
+    else if (!a.want && a.rig) { // squeezed out: not drawn, not simulated until a rig frees
+      releaseRig(a); clearTargets(a); a.tgt = null; a.act = null; a.holdT = 1;
+      if (a.state !== 'downed') a.state = 'waiting';
+    }
+  }
+  for (const m of cand) if (m.stamp === frame && !m.rig) { activate(m); active.push(m); }
+  // echo outlines only at the High preset (perf: about 13 draw calls per echo on Low / Medium)
+  const ol = game.gfx?.level === 'high';
+  for (const a of allies) if (a.rig && a.rig.olOn !== ol && a.state !== 'downed') { for (const o of a.rig.outlines) o.visible = ol; a.rig.olOn = ol; }
 }
 
 export function update(dt, t) {
   const t0 = TEST ? performance.now() : 0;
   frame++;
   const hero = game.hero, heroOk = !!(hero && hero.alive !== false && hero.pos) && !(TEST && PASSIVE);
+  // echoes come back next to the hero after a respawn and after travel
+  if (hero) { const al = hero.alive !== false; if (al && !heroWasAlive) recallAll(); heroWasAlive = al; }
+  if (travelT > 0 && (travelT -= dt) <= 0) recallAll();
+  // the trial fails when the hero dies, travels or goes too far (checked here, not inside an event, so no list changes mid-loop)
+  if (trialM && trialM.alive && (trialQuit || !heroOk || (trialM.pos.x - hero.pos.x) ** 2 + (trialM.pos.z - hero.pos.z) ** 2 > TRIAL.failDist * TRIAL.failDist)) failTrial();
+  trialQuit = false;
   // respawn and boss timers (all monsters, cheap)
   for (const m of all) {
-    if (m.state !== 'dead') continue;
+    if (m.state !== 'dead' || m.trial) continue;
     m.respT -= dt;
     if (m.boss) game.bossTimers[m.type] = Math.max(0, m.respT);
     if (m.respT <= 0 && !m.rig) {
@@ -533,11 +984,29 @@ export function update(dt, t) {
   }
   game.inBossFight = bossFight;
 
-  // push apart (monsters and the hero)
-  for (let i = 0; i < active.length; i++) {
-    const a = active[i]; if (a.state === 'dead') continue;
-    for (let j = i + 1; j < active.length; j++) {
-      const b = active[j]; if (b.state === 'dead') continue;
+  // echoes
+  if (allies.length && hero?.pos) {
+    allyHead += Math.atan2(Math.sin(hero.facing - allyHead), Math.cos(hero.facing - allyHead)) * (1 - Math.exp(-2.5 * dt)); // smoothed heading for the formation
+    for (const a of allies) {
+      if (a.holdT > 0) a.holdT -= dt;
+      if (a.state === 'downed') {
+        if (a.recoverT > 0) a.recoverT = Math.max(0, a.recoverT - dt);
+        if (a.rig) updateDeath(a, dt);
+        else if (a.recoverT <= 0) reviveAlly(a);
+        continue;
+      }
+      if (a.rig && a.stats) simAlly(a, dt, hero, heroOk);
+    }
+  }
+
+  // push apart (monsters, echoes and the hero)
+  bodies.length = 0;
+  for (const m of active) if (m.state !== 'dead') bodies.push(m);
+  for (const a of allies) if (a.alive && a.rig) bodies.push(a);
+  for (let i = 0; i < bodies.length; i++) {
+    const a = bodies[i];
+    for (let j = i + 1; j < bodies.length; j++) {
+      const b = bodies[j];
       const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, min = (a.radius + b.radius) * 0.85, d2 = dx * dx + dz * dz;
       if (d2 < min * min) {
         const d = Math.sqrt(d2) || 0.01, p = (min - d) * 0.5, nx = d2 < 1e-6 ? 1 : dx / d, nz = d2 < 1e-6 ? 0 : dz / d;
@@ -554,7 +1023,9 @@ export function update(dt, t) {
     m.pos.y = heightAt(m.pos.x, m.pos.z);
     animate(m, m.stopT > 0 ? 0 : dt, t, hero, heroOk);
   }
+  for (const a of allies) if (a.alive && a.rig) { a.pos.y = heightAt(a.pos.x, a.pos.z); animateAlly(a, dt); }
   updateOrbs(dt, t, hero, heroOk);
+  updateFx(dt);
   updateTags();
   if (TEST) { perf.last = performance.now() - t0; perf.sum += perf.last; perf.n++; if (perf.n > 300) { perf.sum = perf.last; perf.n = 1; } }
 }
@@ -580,7 +1051,7 @@ function updateDeath(m, dt) {
     for (const e of rig.mats) e.m.opacity = e.op * (1 - f);
     if (rig.sk) rig.wrap.position.y = -0.4 * f;
   }
-  if (m.deathT >= total) { rig.fading = false; releaseRig(m); const i = active.indexOf(m); if (i >= 0) active.splice(i, 1); }
+  if (m.deathT >= total) { rig.fading = false; releaseRig(m); const i = active.indexOf(m); if (i >= 0) active.splice(i, 1); if (m.trial) dropMonster(m); }
 }
 
 function desiredAnim(m, rig) {

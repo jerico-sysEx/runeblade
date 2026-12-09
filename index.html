@@ -19,7 +19,7 @@
   #layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; font-family: system-ui, sans-serif; }
   #layer > * { pointer-events: auto; }
   #loading { position: fixed; inset: 0; display: grid; place-items: center; color: #aab2c8; font: 600 16px system-ui, sans-serif; }
-  #err { display: none; position: fixed; left: 50px; top: 8px; right: 50px; max-height: 40vh; overflow: auto; z-index: 99; background: #5a0d14; color: #fff; font: 12px/1.4 monospace; padding: 8px; white-space: pre-wrap; border-radius: 6px; }
+  #err { display: none; position: fixed; left: 50px; top: 8px; right: 50px; max-height: 40vh; overflow: hidden; pointer-events: none; z-index: 99; background: #5a0d14; color: #fff; font: 12px/1.4 monospace; padding: 8px; white-space: pre-wrap; border-radius: 6px; }
   #turn { display: none; position: fixed; inset: 0; z-index: 98; background: #0d1018; color: #e6e9f2; font: 600 18px system-ui, sans-serif; text-align: center; place-items: center; }
   @media (orientation: portrait) { #turn { display: grid; } }
 </style>

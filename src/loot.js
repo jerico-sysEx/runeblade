@@ -5,7 +5,7 @@
 // Optional auto-salvage (settings.autoSalvage, off by default): Common and Uncommon items turn into Rune Shards on pickup.
 // Draw cost: 2 InstancedMeshes (gems for all items, beams for Rare and better), hidden when empty.
 import * as THREE from 'three';
-import { ITEM_RULES as IR } from './config.js';
+import { ITEM_RULES as IR, TRIAL } from './config.js';
 import { rollDrops, salvageValue, itemColor, isProtected, groundPlace, RARITY_KEYS } from './items.js';
 
 const MAX = IR.groundShown, POP = 0.5; // seconds of the drop arc; no pickup before it lands
@@ -59,7 +59,8 @@ function refill() {
 function onKill(e) {
   const m = e?.monster; if (!m?.type || !m.pos || !prog()) return;
   const p = prog();
-  const { items, unique } = rollDrops(Math.random, m.type, m.level, { given: p.uniquesGiven(), makeId: () => p.newId(), minChance: FORCE });
+  // the trial boss (monster.trial): its type's table (Grave Knight) at TRIAL.lootLevel
+  const { items, unique } = rollDrops(Math.random, m.type, m.trial ? TRIAL.lootLevel : m.level, { given: p.uniquesGiven(), makeId: () => p.newId(), minChance: FORCE });
   if (unique) p.markUnique(unique);
   items.forEach((it, i) => {
     let x = m.pos.x, z = m.pos.z;
