@@ -1,14 +1,18 @@
 // Combat: auto-attack, crits, passives, the 4 skills, upgrade effects, damage numbers, hero damage and death.
 // All numbers live in src/combat/rules.js (pure, tested in node) and src/config.js.
 import * as THREE from 'three';
-import { HERO, SKILLS, ECHO_LOOK, COMBAT_RULES as CR, UPGRADE_VALUES as UV } from './config.js';
+import { HERO, SKILLS, ECHO_LOOK, COMBAT_RULES as CR, UPGRADE_VALUES as UV, UNIQUES, DEFAULT_LOADOUT } from './config.js';
+import { shownSkills } from './echoes/rules.js';
 import { rollHit } from './stats.js';
-import { showHit, showCrit } from './fx/crit.js';
+import { showHit, showCrit, showMiss } from './fx/crit.js';
 import { toScreen } from './fx/project.js';
 import { glowSprite } from './fx/toon.js';
 import * as R from './combat/rules.js';
 
 const RUNE = '#ff4a3a';
+const MAGIC = '#b67bff'; // C3: magic damage numbers (Rupture, Cleaving, Burning Glyph)
+const HEAL_EVERY = 0.6;  // C3: hero heals add up and show as one green number per 0.6 s
+const MEND_COLOR = 0x5cf0b4; // Rune Mend effect (green-cyan, not the echo cyan)
 const BASE_GLOW = 0.25; // hero.js default blade glow
 const AUTO_FACE_RANGE = 4;
 const TRAIL_N = 16; // weapon trail: ribbon samples
@@ -28,7 +32,7 @@ export async function init(game) {
 
   const combat = {
     get runes() { return st.runes; }, set runes(v) { st.runes = Math.max(0, Math.min(R.MAX_RUNES, v)); },
-    cooldowns: st.cooldowns, cooldownMax: st.cooldownMax, buffs: st.buffs, bloodrush: st.bloodrush,
+    cooldowns: st.cooldowns, cooldownMax: st.cooldownMax, buffs: st.buffs, bloodrush: st.bloodrush, hunger: st.hunger, // hunger: Grave Hunger (C2)
     get blinkCharges() { return st.blinkCharges; }, set blinkCharges(v) { st.blinkCharges = v; },
     lockMove: 0,
     faceLockT: 0, // hero.js: facing does not turn from move input while > 0 (swing start to hit frame)
@@ -36,9 +40,22 @@ export async function init(game) {
     canUse: (skill) => !!game.hero?.alive && busyT <= 0 && R.canUse(st, skill, ups, echoCtx()),
   };
   game.combat = combat;
-  // Echo Call needs Rune Awakening and 1+ active echo (progress.js); read lazily so a missing module never breaks combat
-  const _echo = { stage: 0, active: 0 };
-  const echoCtx = () => { _echo.stage = game.progress?.stage?.() ?? 0; _echo.active = game.progress?.activeEchoes?.()?.length ?? 0; return _echo; };
+  // Echo Call needs Rune Awakening and 1+ active echo, Rune Mend Soul Awakening (progress.js); a loadout skill must be on a button
+  // (shown: the same list as the HUD). Read lazily so a missing module never breaks combat.
+  const _echo = { stage: 0, active: 0, shown: null };
+  const echoCtx = () => {
+    const p = game.progress;
+    _echo.stage = p?.stage?.() ?? 0; _echo.active = p?.activeEchoes?.()?.length ?? 0;
+    _echo.shown = shownSkills(p?.loadout?.() || DEFAULT_LOADOUT, _echo.stage); return _echo;
+  };
+  // Unique passives (Batch C2): the passive ids of the equipped uniques. Kept current on bag and progress changes.
+  const readPassives = () => {
+    const eq = game.progress?.equipped?.() || {}, ids = [];
+    for (const it of Object.values(eq)) if (it?.unique && UNIQUES[it.unique]?.passive) ids.push(UNIQUES[it.unique].passive);
+    if (R.setPassives(st, ids)) game.refreshStats?.();
+  };
+  readPassives();
+  game.on('bag', readPassives); game.on('progress', readPassives);
 
   // ?combattest: stand-ins for modules that are not built yet
   let standInMade = [];
@@ -180,24 +197,29 @@ export async function init(game) {
     return frontBuf;
   }
 
-  function number(m, dmg, crit, slot = 0) {
-    if (!game.layer || !game.camera) return;
-    const h = m.height ?? Math.max(0.8, (m.radius || 0.5) * 2);
+  // Damage number over a monster (or the hero). kind: 'magic' (violet) | 'miss' ("MISS") | 'heal' (green, over the hero) | ''.
+  // The menu setting: 'off' shows none, 'crits' only crits.
+  function number(m, dmg, crit, slot = 0, kind = '') {
+    const dn = game.settings?.dmgNumbers;
+    if (!game.layer || !game.camera || dn === 'off' || (dn === 'crits' && !crit)) return;
+    const h = m === hero() ? HERO.height / 2 : m.height ?? Math.max(0.8, (m.radius || 0.5) * 2);
     const p = toScreen(_v.set(m.pos.x, m.pos.y + h * 2, m.pos.z));
     if (!p.visible) return;
     const x = p.x + (Math.random() - 0.5) * 36 + slot * 14, y = p.y - slot * 16;
-    if (crit) showCrit(game.layer, x, y, dmg, { rune: RUNE }); else showHit(game.layer, x, y, dmg);
+    if (kind === 'miss' || kind === 'heal') showMiss(game.layer, x, y, kind === 'heal' ? '+' + dmg.toLocaleString('en-US') : 'MISS', kind === 'heal' ? 'heal' : m === hero() ? 'evade' : 'miss');
+    else if (crit) showCrit(game.layer, x, y, dmg, { rune: kind === 'magic' ? MAGIC : RUNE });
+    else showHit(game.layer, x, y, dmg, kind === 'magic' ? MAGIC : undefined);
   }
 
   // One damage instance on a monster: hit(), event, number, sparks.
-  function deal(m, dmg, crit, source, slot = 0) {
+  function deal(m, dmg, crit, source, slot = 0, kind = '') {
     if (!m.alive) return;
     m._cbSource = source;
     const before = Math.max(0, m.hp ?? dmg);
     m.hit?.(dmg, { crit, source });
     if (game.stats.lifesteal > 0 && source !== 'glyph') healHp(Math.min(dmg, before) * game.stats.lifesteal / 100); // gear lifesteal, not on burn ticks
     game.emit('hit', { monster: m, dmg, crit });
-    number(m, dmg, crit, slot);
+    number(m, dmg, crit, slot, kind);
     if (crit && (source === 'attack' || source === 'rupture')) { // hit-stop: hero animation and the struck monster freeze for a moment
       if (m.alive) m.stopT = m.boss ? CR.hitStopBoss : CR.hitStop;
       hero().hitStop?.(CR.hitStop);
@@ -206,13 +228,19 @@ export async function init(game) {
     burstSparks(m.pos.x, m.pos.y + (m.radius || 0.5), m.pos.z, crit ? 10 : 4, crit ? 0xffd070 : 0xff6a3a, crit ? 4.5 : 3, crit ? 0.4 : 0.28);
   }
 
-  // All hero heals go through healHp: gear heal power adds its percent.
-  function healHp(amount) {
+  // All hero heals go through healHp: heal power (INT + gear) adds its percent. show = false: not in the heal numbers (regen out of combat).
+  let healAcc = 0, healT = 0;
+  function healHp(amount, show = true) {
     const h = hero(); if (!h || !h.alive || amount <= 0) return;
+    const before = h.hp;
     h.hp = Math.min(game.stats.maxHp, h.hp + amount * (1 + (game.stats.healPower || 0) / 100));
+    if (show) healAcc += h.hp - before;
   }
   function heal(pct) { healHp(Math.round(game.stats.maxHp * pct / 100)); }
-  const magicF = () => 1 + (game.stats.magic || 0) / 100; // gear Magic power: Rune skill damage (Rupture, Cleaving, Burning Glyph, Rune Trail)
+  const heroLevel = () => game.progress?.level ?? 1;
+  // C3: a physical hit (normal attack, echo strike, Phantom Blade, Rune Trail) can miss. Magic never misses.
+  const misses = (m) => Math.random() < R.missChance(game.stats.hit, m, heroLevel());
+  const physF = () => 1 + (game.stats.physSkill || 0) / 100; // STR bonus on physical skills
   // A hero crit: passives
   function critPassives() {
     const r = R.onCrit(st, ups);
@@ -237,36 +265,40 @@ export async function init(game) {
     if (!hero()?.alive) return;
     const targets = inFront(HERO.attackRange, HERO.attackArcDeg);
     showArc(slash, hero().facing, 0, 0xff6a3a, HERO.attackRange);
-    targets.forEach((m, i) => normalHit(m, i === 0));
-    if (st.buffs.runeforge > 0) { /* glow stays on */ }
+    let landed = false, crit = false, first = true;
+    for (const m of [...targets]) { const r = normalHit(m, first); if (r.landed) { landed = true; first = false; } if (r.crit) crit = true; }
+    if (R.onSwing(st, landed, crit)) refresh(); // C3-2: +1 Rune per 4 landed swings with no crit
   }
 
-  // Returns true if it crit.
+  // Returns { landed, crit }. A miss: no damage, crit, Rune, heal, lifesteal or on-hit effect; a forced crit waits for the next landed hit.
   function normalHit(m, first) {
+    if (misses(m)) { number(m, 0, false, 0, 'miss'); return { landed: false, crit: false }; }
     const forced = first && st.nextCrit;
-    const killing = forced && ups.has('killingStep') ? R.BLINK_KILLING_MULT : 1;
+    const killing = forced && ups.has('killingStep') ? R.BLINK_KILLING_MULT * physF() : 1;
     if (forced) st.nextCrit = false;
     const r = rollHit(game.stats, Math.random, { mult: R.normalMult(st) * killing, forceCrit: forced });
     deal(m, r.dmg, r.crit, 'attack');
     const gained = R.onFirstHit(st) || 0;
     if (r.crit) { critPassives(); refresh(); }
-    else if (gained) refresh();
-    if (st.buffs.runeforge > 0) { // echo strike at 50% (75% twinEcho)
+    else { heal(R.HIT_HEAL_PCT); if (gained) refresh(); } // C3-12: Crimson Edge on a landed hit with no crit
+    if (st.buffs.runeforge > 0) { // echo strike at 50% (75% twinEcho), a physical skill: can miss, STR bonus
       later(0.1, () => {
         if (!m.alive) return;
-        const e = rollHit(game.stats, Math.random, { mult: R.echoPct(ups) * R.normalMult(st), extraCritChance: ups.has('sparkEcho') ? UV.sparkEchoCrit : 0 });
+        if (misses(m)) { number(m, 0, false, 1, 'miss'); return; }
+        const e = rollHit(game.stats, Math.random, { mult: R.echoPct(ups) * R.normalMult(st) * physF(), extraCritChance: ups.has('sparkEcho') ? UV.sparkEchoCrit : 0 });
         deal(m, e.dmg, e.crit, 'echo', 1);
       });
     }
     if (R.phantomDue(st, ups)) {
       later(0.18, () => {
         if (!m.alive) return;
-        const p = rollHit(game.stats, Math.random, { mult: UV.phantomMult });
+        if (misses(m)) { number(m, 0, false, 2, 'miss'); return; }
+        const p = rollHit(game.stats, Math.random, { mult: UV.phantomMult * physF() });
         deal(m, p.dmg, p.crit, 'phantom', 2);
         burstSparks(m.pos.x, m.pos.y + 1, m.pos.z, 8, 0xffe0a0, 5, 0.35);
       });
     }
-    return r.crit;
+    return { landed: true, crit: r.crit };
   }
 
   // ---------------------------------------------------------------- skills
@@ -279,12 +311,18 @@ export async function init(game) {
       fade(0.5, (k) => { blinkRing.visible = k < 1; blinkRing.material.opacity = 0.8 * (1 - k); blinkRing.scale.setScalar(2 + 4 * k); placeFlat(blinkRing, h.pos.x, h.pos.z, 0.06); blinkRing.material.color.set(skill === 'frenzy' ? 0xff3a2a : 0xffc060); });
       burstSparks(h.pos.x, h.pos.y + 1, h.pos.z, 16, skill === 'frenzy' ? 0xff3a2a : 0xffc060, 4);
       if (c.shield) game.emit('shield', { amount: c.shield });
+    } else if (skill === 'runeMend') { // Guardian heal: green-cyan ring + rising sparks; heal over time in update (mendStep), barrier set by R.cast
+      h.play?.('cast', { once: true }); swingT = Math.max(swingT, 0.3);
+      fade(0.6, (k) => { blinkRing.visible = k < 1; blinkRing.material.opacity = 0.85 * (1 - k); blinkRing.scale.setScalar(1.5 + 3.5 * k); placeFlat(blinkRing, h.pos.x, h.pos.z, 0.06); blinkRing.material.color.set(MEND_COLOR); });
+      burstSparks(h.pos.x, h.pos.y + 0.6, h.pos.z, 18, MEND_COLOR, 3.5, 0.5);
+      if (c.shield) game.emit('shield', { amount: c.shield });
     } else if (skill === 'echoCall') {
       fade(0.5, (k) => { blinkRing.visible = k < 1; blinkRing.material.opacity = 0.8 * (1 - k); blinkRing.scale.setScalar(2 + 4 * k); placeFlat(blinkRing, h.pos.x, h.pos.z, 0.06); blinkRing.material.color.set(ECHO_LOOK.color); });
       burstSparks(h.pos.x, h.pos.y + 1, h.pos.z, 14, ECHO_LOOK.color, 4);
       game.emit('echoCall', {});
     } else if (skill === 'rupture') rupture(c.runesSpent);
     else if (skill === 'blink') blink();
+    if (skill !== 'rupture') heal(R.runesHealPct(st, c.runesSpent)); // Whispering Runes (Rupture: when its hit lands, Runes not given back)
     refresh();
     game.emit('skill', { skill });
   }
@@ -293,7 +331,7 @@ export async function init(game) {
     const h = hero(); autoFace();
     h.play?.('spin', { once: true });
     busyT = 0.55; combat.lockMove = 0.6; swingT = Math.max(swingT, 0.6); trailT = 0.55;
-    const mult = R.ruptureMult(runes, ups) * magicF();
+    const mult = R.ruptureMult(runes, ups); // C3-4: x MATK (Magic power is already in MATK: not applied again)
     if (ups.has('gravityRupture')) {
       const f = R.facingDir(h.facing); let i = 0;
       for (const m of live()) {
@@ -310,16 +348,17 @@ export async function init(game) {
       const forced = st.nextCrit, killing = forced && ups.has('killingStep') ? R.BLINK_KILLING_MULT : 1; st.nextCrit = false;
       let base = 0, hits = front.length;
       front.forEach((m) => {
-        const r = rollHit(game.stats, Math.random, { mult: mult * killing, forceCrit: true });
-        base = Math.max(base, r.dmg); deal(m, r.dmg, true, 'rupture');
+        const r = rollHit(game.stats, Math.random, { mult: mult * killing, forceCrit: true, magic: true });
+        base = Math.max(base, r.dmg); deal(m, r.dmg, true, 'rupture', 0, 'magic');
       });
       if (ups.has('cleavingRupture')) {
         for (const m of live()) {
           if (front.includes(m) || dist(m) > 4.5 + (m.radius || 0)) continue;
-          const r = rollHit(game.stats, Math.random, { mult: mult * 0.5 * killing, forceCrit: true }); deal(m, r.dmg, true, 'rupture'); hits++;
+          const r = rollHit(game.stats, Math.random, { mult: mult * 0.5 * killing, forceCrit: true, magic: true }); deal(m, r.dmg, true, 'rupture', 0, 'magic'); hits++;
         }
       }
       if (!hits) { R.refundRupture(st, runes, forced); refresh(); } // no target: Runes and forced crit back, 1 s cooldown
+      else heal(R.runesHealPct(st, runes)); // Whispering Runes
       if (front.length) { critPassives(); refresh(); }
       // effects: glyph burst, arc, camera shake
       const f = R.facingDir(h.facing), cx = h.pos.x + f.x * 1.6, cz = h.pos.z + f.z * 1.6;
@@ -330,7 +369,7 @@ export async function init(game) {
       shake = CR.ruptureShake;
       if (ups.has('burningGlyph')) {
         const free = glyphs.find(g => !g.visible || g.userData.t <= 0) || glyphs[0];
-        const base1 = Math.round((game.stats.atk * mult * game.stats.critDmg / 100) * UV.glyphPct);
+        const base1 = Math.round((game.stats.matk * mult * game.stats.critDmg / 100) * UV.glyphPct); // MATK, magic
         free.userData = { x: cx, z: cz, t: 3, tick: 1, dmg: base1 }; free.visible = true; free.scale.setScalar(3.4); placeFlat(free, cx, cz, 0.09);
         if (!burning.includes(free)) burning.push(free);
       }
@@ -357,12 +396,13 @@ export async function init(game) {
       g.s.position.set(dash.from.x + dx * d * k, dash.from.y + 1.0, dash.from.z + dz * d * k); g.s.visible = true; g.life = 0.45 + k * 0.15;
     });
     blinkRing.material.color.set(0xff6a3a);
-    // Rune Trail: enemies on the path take 40%
+    // Rune Trail: enemies on the path take 40%. C3-4: physical (ATK, STR bonus, can miss)
     if (ups.has('runeTrail')) {
       for (const m of live()) {
         const px = m.pos.x - dash.from.x, pz = m.pos.z - dash.from.z, t = Math.max(0, Math.min(d, px * dx + pz * dz));
         if (Math.hypot(px - dx * t, pz - dz * t) <= 1.0 + (m.radius || 0.5)) {
-          const r = rollHit(game.stats, Math.random, { mult: UV.runeTrailPct * magicF() }); deal(m, r.dmg, r.crit, 'trail');
+          if (misses(m)) { number(m, 0, false, 0, 'miss'); continue; }
+          const r = rollHit(game.stats, Math.random, { mult: UV.runeTrailPct * physF() }); deal(m, r.dmg, r.crit, 'trail');
         }
       }
     }
@@ -372,9 +412,12 @@ export async function init(game) {
   // ---------------------------------------------------------------- hero damage
   game.on('heroHit', (e) => {
     const h = hero(); if (!h || !h.alive || dead || h.invulnerable || invulnT > 0) return;
+    // C3 FLEE: after Blink and moving out of the area (those come first). e.unavoidable: special attacks that only position or Blink avoid.
+    if (!e?.unavoidable && Math.random() < R.evadeChance(game.stats.flee, e?.source, heroLevel())) { number(h, 0, false, 0, 'miss'); game.emit('heroEvade', { source: e?.source }); return; }
     const r = R.hurt(st, e?.dmg ?? 0, game.stats);
     h.hp -= r.hpLoss; calmT = 0;
     if (r.hpLoss > 0) game.emit('heroHurt', { dmg: r.hpLoss });
+    if (r.hpLoss > 0) { const b = R.mossguard(st, h.hp, game.stats.maxHp); if (b) game.emit('shield', { amount: b, source: 'mossguard' }); } // Mossguard
     if (r.hpLoss > 0 && busyT <= 0 && dashT <= 0) h.play?.('hit', { once: true });
     if (h.hp <= 0) {
       h.hp = 0; dead = true; h.alive = false;
@@ -398,8 +441,9 @@ export async function init(game) {
 
   game.on('kill', (e) => {
     if (e?.xp) game.progress?.addXp?.(e.xp);
-    const r = R.onKill(st, ups, e?.monster?._cbSource);
-    if (r.runesGained || r.runeforgeReset) refresh();
+    const src = e?.monster?._cbSource, r = R.onKill(st, ups, src);
+    const fed = !!src && hero()?.alive && R.hungerKill(st); // Grave Hunger: hero kills only (an echo kill clears _cbSource)
+    if (r.runesGained || r.runeforgeReset || fed) refresh();
   });
 
   function applyGlow() {
@@ -416,6 +460,8 @@ export async function init(game) {
     if (respawnT > 0 && (respawnT -= dt) <= 0) { // game time, so it waits while paused
       respawnT = 0; h.respawn?.(); h.alive = true; h.invulnerable = false; h.hp = game.stats.maxHp; dead = false; invulnT = 0; busyT = 0; dashT = 0; swingT = 0;
     }
+    const mendPct = h.alive ? R.mendStep(st, dt) : 0;
+    if (mendPct > 0) healHp(game.stats.maxHp * mendPct / 100); // Rune Mend over time (heal power applies)
     if (R.tick(st, dt, ups)) refresh();
     applyGlow();
 
@@ -425,7 +471,9 @@ export async function init(game) {
     if (busyT > 0) busyT -= dt;
     if (swingT > 0) swingT -= dt;
     calmT += dt;
-    if (calmT > CR.regenDelay && h.alive && h.hp < game.stats.maxHp) healHp(game.stats.maxHp * CR.regenPct * dt);
+    if (calmT > CR.regenDelay && h.alive && h.hp < game.stats.maxHp) healHp(game.stats.maxHp * CR.regenPct * dt, false);
+    if ((healT += dt) >= HEAL_EVERY) { healT = 0; if (healAcc >= 1 && h.alive) number(h, Math.round(healAcc), false, 0, 'heal'); healAcc = 0; }
+    if (st.cdr !== (game.stats.cdr || 0)) { st.cdr = game.stats.cdr || 0; R.refreshLimits(st, ups); } // C3: cooldown reduction from gear
     if (invulnT > 0) { invulnT -= dt; if (invulnT <= 0) { invulnT = 0; if (h.alive) h.invulnerable = false; } }
 
     // Blink dash
@@ -444,7 +492,7 @@ export async function init(game) {
       if (game.settings?.autoSkills && busyT <= 0 && dashT <= 0) {
         let any = false, boss = false;
         for (const m of live()) if (dist(m) <= CR.autoSkillRadius) { any = true; if (m.boss) boss = true; }
-        const a = R.autoSkill(st, ups, { any, boss }); if (a) useSkill(a);
+        const a = R.autoSkill(st, ups, { any, boss, hpPct: 100 * h.hp / game.stats.maxHp }, echoCtx()); if (a) useSkill(a);
       }
       if ((game.input.attackHeld || game.input.attackLocked || test.holdAttack) && swingT <= 0 && busyT <= 0 && dashT <= 0) startSwing();
     }
@@ -457,7 +505,7 @@ export async function init(game) {
       g.material.opacity = Math.min(0.8, u.t) * (0.7 + 0.3 * Math.sin(game.time * 12)); g.rotation.z += dt * 0.8;
       if (u.tick <= 0) {
         u.tick += 1;
-        for (const m of live()) if (Math.hypot(m.pos.x - u.x, m.pos.z - u.z) <= 1.7 + (m.radius || 0.5)) deal(m, Math.max(1, u.dmg), false, 'glyph');
+        for (const m of live()) if (Math.hypot(m.pos.x - u.x, m.pos.z - u.z) <= 1.7 + (m.radius || 0.5)) deal(m, Math.max(1, u.dmg), false, 'glyph', 0, 'magic');
       }
       if (u.t <= 0) { g.visible = false; g.material.opacity = 0; }
     }

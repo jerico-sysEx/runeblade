@@ -5,12 +5,12 @@
 // Optional auto-salvage (settings.autoSalvage, off by default): Common and Uncommon items turn into Rune Shards on pickup.
 // Draw cost: 2 InstancedMeshes (gems for all items, beams for Rare and better), hidden when empty.
 import * as THREE from 'three';
-import { ITEM_RULES as IR, TRIAL } from './config.js';
-import { rollDrops, salvageValue, itemColor, isProtected, groundPlace, RARITY_KEYS } from './items.js';
+import { ITEM_RULES as IR, TRIAL, MYTHIC } from './config.js';
+import { rollDrops, salvageValue, itemColor, isProtected, groundPlace, RARITY_KEYS, mythicDrop } from './items.js';
 
 const MAX = IR.groundShown, POP = 0.5; // seconds of the drop arc; no pickup before it lands
 const FORCE = typeof location !== 'undefined' && new URLSearchParams(location.search).has('lootdrop') ? 1 : 0; // test drivers: every kill drops
-const BEAM_H = [0, 0, 2.6, 3.6, 4.6]; // by rarity rank (Common, Uncommon: no beam); uniques 5.2
+const BEAM_H = [0, 0, 2.6, 3.6, 4.6, 6.0]; // by rarity rank (Common, Uncommon: no beam; Mythic 6.0, the tallest); uniques 5.2
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _p = new THREE.Vector3(), _c = new THREE.Color(), _y = new THREE.Vector3(0, 1, 0);
 const AUTO = ['common', 'uncommon']; // auto-salvage rarities
 const rank = it => RARITY_KEYS.indexOf(it.rarity) + (it.unique ? 0.5 : 0);
@@ -60,8 +60,15 @@ function onKill(e) {
   const m = e?.monster; if (!m?.type || !m.pos || !prog()) return;
   const p = prog();
   // the trial boss (monster.trial): its type's table (Grave Knight) at TRIAL.lootLevel
-  const { items, unique } = rollDrops(Math.random, m.type, m.trial ? TRIAL.lootLevel : m.level, { given: p.uniquesGiven(), makeId: () => p.newId(), minChance: FORCE });
+  let { items, unique } = rollDrops(Math.random, m.type, m.trial ? TRIAL.lootLevel : m.level, { given: p.uniquesGiven(), makeId: () => p.newId(), minChance: FORCE });
   if (unique) p.markUnique(unique);
+  // Mythic (Batch C2): the Grave Knight after Rune Sovereign (not the trial boss), with bad-luck protection and missing slots first
+  if (m.type === MYTHIC.boss && !m.trial && (p.stage?.() ?? 0) >= MYTHIC.stage && p.setMythicPity) {
+    const onGround = [...list.map(g => g.item), ...waiting].filter(it => it.rarity === 'mythic' && !it.unique).map(it => it.slot);
+    const r = mythicDrop(Math.random, items, { pity: p.mythicPity, owned: [...new Set([...p.mythicSlots(), ...onGround])], level: m.level });
+    items = r.items; p.setMythicPity(r.pity);
+    if (r.mythic) { p.flush?.(); G.emit('mythicDrop', { item: r.mythic }); }
+  }
   items.forEach((it, i) => {
     let x = m.pos.x, z = m.pos.z;
     for (let k = 0; k < 6; k++) { // a free spot 0.9-1.5 m away

@@ -30,7 +30,7 @@ function specs() {
   const p = prog();
   if (!called() || stage() < 1 || !p?.gearMods) return [];
   const gear = p.gearMods(), power = gear.echoPower || 0, list = roster(), out = [];
-  const base = derive(p.alloc, p.level, gear); // hero stats without combat buffs (ECHO_ROLES: normal-attack DPS, no buffs)
+  const base = derive(p.alloc, p.level, gear, stage()); // hero stats without combat buffs (ECHO_ROLES: hero DPS, no buffs)
   for (const type of active()) {
     const role = echoRole(type); if (!role) continue;
     const e = list.find(q => q.type === type) || { type, level: 1, xp: 0 };

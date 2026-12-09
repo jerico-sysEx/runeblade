@@ -27,6 +27,8 @@ export const P = {
   lock: '<path d="M7 11V8a5 5 0 0 1 10 0v3" fill="none" stroke="currentColor" stroke-width="2.6"/><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/>',
   shard: '<path d="M12 2l6 8-6 12-6-12z" fill="currentColor"/>',
   // Rune Echoes (Batch C1): Echo Call = a core with echo waves; echoes panel = a diamond and its echo
+  runeMend: '<path d="M12 21s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 8a4.3 4.3 0 0 1 7.5 2.8C19.5 16.4 12 21 12 21z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M12 10.5v6.5M9 13.6h6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+  hunger: '<path d="M5 4l3 7-3 9M19 4l-3 7 3 9M12 3v18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
   echoCall: '<circle cx="12" cy="12" r="3.4" fill="currentColor"/><path d="M7.2 7.2a6.8 6.8 0 0 0 0 9.6M16.8 7.2a6.8 6.8 0 0 1 0 9.6M4.2 4.2a11 11 0 0 0 0 15.6M19.8 4.2a11 11 0 0 1 0 15.6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
   echoes: '<path d="M8 4l5 7.5L8 20l-5-8.5z" fill="currentColor"/><path d="M15 4l6 7.5L15 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" opacity=".85"/>',
 };

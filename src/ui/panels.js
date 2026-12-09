@@ -1,5 +1,5 @@
 // Stats panel, Skill tree, Menu and Travel list. Opening a panel pauses the game.
-import { STAT_INFO, STAT_MAX, STAT_START, UPGRADES, SKILLS, PASSIVES, HERO } from '../config.js';
+import { STAT_INFO, STAT_MAX, STAT_START, STAT_KEYS, STAT_RULES, UPGRADES, SKILLS, PASSIVES, HERO, AWAKENING } from '../config.js';
 import { derive } from '../stats.js';
 import { gearMods } from '../items.js';
 import { ico } from './icons.js';
@@ -7,31 +7,36 @@ import { createBag } from './bag.js';
 import { createAwaken } from './awaken.js';
 import { createEchoes } from './echoes.js';
 
-const KEYS = ['str', 'agi', 'luk', 'dex', 'vit'];
+const KEYS = STAT_KEYS; // C3: str agi int dex luk vit
 const TIERS = [10, 20, 30];
 const SK = [['runeforge', 'Runeforge', 'forge'], ['frenzy', 'Frenzy', 'frenzy'], ['rupture', 'Rupture', 'rupture'], ['blink', 'Blink', 'blink']];
-const DR = [['atk', 'ATK', 0, ''], ['aps', 'Attack speed', 2, '/s'], ['critChance', 'Crit chance', 1, '%'], ['critDmg', 'Crit damage', 0, '%'], ['maxHp', 'Max HP', 0, ''], ['dmgReduction', 'Dmg reduction', 1, '%']];
+// Result rows (C3): key, label, decimals, unit. Two columns; tap a row for its breakdown (base / attributes / equipment / temporary).
+const DR = [['atk', 'ATK', 0, ''], ['matk', 'MATK', 0, ''], ['maxHp', 'Max HP', 0, ''], ['aps', 'Atk speed', 2, '/s'], ['critChance', 'Crit chance', 1, '%'],
+  ['critDmg', 'Crit damage', 0, '%'], ['hit', 'Accuracy', 1, '%'], ['flee', 'Evasion', 1, '%'], ['dmgReduction', 'Defense', 1, '%'], ['physSkill', 'Skill dmg', 1, '%'],
+  ['healPower', 'Heal power', 1, '%'], ['lifesteal', 'Lifesteal', 1, '%'], ['echoPower', 'Echo power', 1, '%'], ['cdr', 'Cooldown', 1, '%'], ['moveSpeed', 'Move spd', 1, '%']];
+const DR_NOTE = { hit: 'Lowers your miss chance (monster evasion).', flee: `Chance to evade a monster attack (cap 75 %, bosses 50 %).`, physSkill: 'Physical skill damage: Runeforge echo strike, Phantom Blade, Killing Step, Rune Trail.',
+  dmgReduction: `Damage reduction from VIT and items (cap ${STAT_RULES.reductionCap} %).`, matk: 'Rune Rupture, Cleaving, Burning Glyph. Includes Magic power.', cdr: `Cooldown reduction: all skills except Blink and Echo Call (cap ${STAT_RULES.cdrCap} %).`, critChance: `Keen Edge +${PASSIVES.keenEdge.critChance} % from ${AWAKENING[PASSIVES.keenEdge.stage].name}.` };
 const fmt = (v, d) => (Math.round(v * 10 ** d) / 10 ** d).toFixed(d);
 const sum = o => KEYS.reduce((a, k) => a + (o[k] || 0), 0);
 const S = SKILLS, P = PASSIVES;
 const BASE = {
   runeforge: [`${S.runeforge.runes} Runes, ${S.runeforge.cd} s cd`, `${S.runeforge.duration} s: +${S.runeforge.atkBonus * 100}% normal attack damage, each hit strikes twice (second strike echoes at ${S.runeforge.echoPct * 100}%).`],
   frenzy: [`${S.frenzy.runes} Runes, ${S.frenzy.cd} s cd`, `${S.frenzy.duration} s: +${S.frenzy.critChance}% crit chance, +${S.frenzy.critDmg}% crit damage, +${S.frenzy.aps * 100}% attack speed.`],
-  rupture: [`all Runes (min ${S.rupture.runesMin}), ${S.rupture.cd} s cd`, `Always crits. +${S.rupture.perRune * 100}% damage per Rune spent.`],
+  rupture: [`all Runes (min ${S.rupture.runesMin}), ${S.rupture.cd} s cd`, `Magic: uses MATK, never misses. Always crits. +${Math.round(S.rupture.perRune * 100)}% damage per Rune spent.`],
   blink: [`${S.blink.cd} s cd`, `Dash ${S.blink.distance} m. Invulnerable while dashing. Your next hit always crits.`],
 };
-const PASS = [
-  ['keen', 'Keen Edge', `+${P.keenEdge.critChance}% crit chance. Crit damage ${HERO.baseCritDmg}% to ${HERO.baseCritDmg + P.keenEdge.critDmg}%.`],
+const PASS = [ // C3: Keen Edge comes with Rune Awakening (4th item = the stage that opens it)
+  ['keen', 'Keen Edge', `+${P.keenEdge.critChance}% crit chance, +${P.keenEdge.critDmg}% crit damage. Opens at ${AWAKENING[P.keenEdge.stage].name} (Lv ${AWAKENING[P.keenEdge.stage].level} + ${AWAKENING[P.keenEdge.stage].boss ? 'Mossback' : 'trial'}).`, P.keenEdge.stage],
   ['rush', 'Bloodrush', `Each crit gives +${P.bloodrush.apsPerStack * 100}% attack speed for ${P.bloodrush.duration} s. Max ${P.bloodrush.maxStacks} stacks.`],
-  ['harvest', 'Rune Harvest', `Each crit gives +${P.runeHarvest.runesPerCrit} Rune. Max ${P.runeHarvest.maxRunes}.`],
-  ['crimson', 'Crimson Edge', `Crits heal ${P.crimsonEdge.healPctOnCrit}% max HP.`],
+  ['harvest', 'Rune Harvest', `Each crit gives +${P.runeHarvest.runesPerCrit} Rune. Every ${P.runeHarvest.hitsPerRune} swings that hit without a crit give +1 Rune. Max ${P.runeHarvest.maxRunes}.`],
+  ['crimson', 'Crimson Edge', `Crits heal ${P.crimsonEdge.healPctOnCrit}% max HP. Other hits that land heal ${P.crimsonEdge.healPctOnHit}%.`],
 ];
 const DMG = [['all', 'All'], ['crits', 'Crits only'], ['off', 'Off']];
 const GFX = [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
 const VOL = [['Off', 0], ['Low', 0.35], ['Med', 0.7], ['High', 1]];
 
 export function createPanels(game, root, ui) {
-  const st = { ad: Object.fromEntries(KEYS.map(k => [k, 0])), sure: false, tab: 0, sel: { b: 1 }, wipe: false, msg: '', skView: 0 }; // skView: 0 = skill tree, 1 = awakening + loadout
+  const st = { ad: Object.fromEntries(KEYS.map(k => [k, 0])), sure: false, tab: 0, sel: { b: 1 }, wipe: false, msg: '', skView: 0, dsel: null }; // skView: 0 = skill tree, 1 = awakening + loadout; dsel: result row with its breakdown open
   const open = {}; // name -> overlay element
   let current = null;
   const mk = name => { const o = document.createElement('div'); o.className = 'ov'; o.dataset.panel = name; o.innerHTML = '<div class="dimr" data-a="close"></div><div class="mount"></div>'; root.appendChild(o); open[name] = o; return o; };
@@ -49,7 +54,7 @@ export function createPanels(game, root, ui) {
   function statsHTML() {
     const p = pr(); if (!p) return noProg;
     const al = p.alloc, nw = Object.fromEntries(KEYS.map(k => [k, al[k] + st.ad[k]]));
-    const gm = p.gearMods ? p.gearMods() : gearMods({}), a = derive(al, p.level, gm), b = derive(nw, p.level, gm), lf = left(), changed = sum(st.ad) > 0;
+    const stg = p.stage?.() ?? 0, gm = p.gearMods ? p.gearMods() : gearMods({}), a = derive(al, p.level, gm, stg), b = derive(nw, p.level, gm, stg), lf = left(), changed = sum(st.ad) > 0;
     const rows = KEYS.map(k => {
       const v = nw[k];
       return `<div class="srow"><div class="nm">${STAT_INFO[k].label}</div><div class="ds">${STAT_INFO[k].per}</div><div class="ctl">` +
@@ -58,11 +63,19 @@ export function createPanels(game, root, ui) {
         `<button class="btn" data-a="inc" data-k="${k}"${lf <= 0 || v >= STAT_MAX ? ' disabled' : ''} aria-label="plus ${k}">+</button></div></div>`;
     }).join('');
     const drows = DR.map(([key, label, dp, unit]) => {
-      const x = a[key], y = b[key], d = y - x, ch = Math.abs(d) > 1e-9, u = unit;
-      return `<div class="drow${ch ? ' ch' : ''}"><div class="k">${label}</div><div class="a">${fmt(x, dp)}${u}</div><div class="ar">&rarr;</div><div class="b">${fmt(y, dp)}${u}</div><div class="d">${ch ? (d > 0 ? '+' : '') + fmt(d, dp) + u : ''}</div></div>`;
+      const x = a[key], y = b[key], d = y - x, ch = Math.abs(d) > 1e-9;
+      return `<button class="drow${ch ? ' ch' : ''}${st.dsel === key ? ' sel' : ''}" data-a="dsel" data-k="${key}"><span class="k">${label}</span><span class="b">${fmt(y, dp)}${unit}</span><span class="d">${ch ? (d > 0 ? '+' : '') + fmt(d, dp) : ''}</span></button>`;
     }).join('');
+    // breakdown of the tapped row: base (level, Keen Edge) / attributes (with the preview) / equipment / temporary (buffs now)
+    let brk = '';
+    const row = DR.find(r => r[0] === st.dsel);
+    if (row) {
+      const [key, label, dp, u] = row, base = derive({}, p.level, {}, stg)[key], attr = derive(nw, p.level, {}, stg)[key], all = b[key];
+      const tmp = (game.stats?.[key] ?? a[key]) - a[key], f = v => (v >= 0 ? '+' : '') + fmt(v, dp) + u;
+      brk = `<div class="dbrk"><b>${label} ${fmt(all + tmp, dp)}${u}</b><span>Base ${fmt(base, dp)}${u} &middot; Attributes ${f(attr - base)} &middot; Equipment ${f(all - attr)} &middot; Temporary ${f(tmp)}</span>${DR_NOTE[key] ? `<i>${DR_NOTE[key]}</i>` : ''}</div>`;
+    }
     return `<div class="pan stats-root"><div class="ph"><h2>STATS</h2><span class="chip">Runeblade &middot; Lv <b>${p.level}</b></span><span class="sp"></span><span class="chip pts">Points left: <b>${lf}</b></span></div>` +
-      `<div class="sbody"><div class="scol">${rows}</div><div class="dcol"><div class="dh">Result</div>${drows}<div class="dnote">Includes Keen Edge and equipped items. Caps: speed ${HERO.apsCap.toFixed(1)}/s, crit ${HERO.critCap}%.</div></div></div>` +
+      `<div class="sbody"><div class="scol">${rows}</div><div class="dcol"><div class="dh">Result &middot; tap a row for its parts</div><div class="dgrid">${drows}</div>${brk}<div class="dnote">Includes equipped items${stg >= P.keenEdge.stage ? ' and Keen Edge' : ''}. Caps: speed ${HERO.apsCap.toFixed(1)}/s, crit ${HERO.critCap}%, damage reduction ${STAT_RULES.reductionCap}%.</div></div></div>` +
       `<div class="pf"><button class="btn warn" data-a="reset">Reset (free)</button><span class="msg">${changed ? 'Preview only. Press Confirm to save.' : 'Spend points with the + buttons.'}</span><span class="sp"></span><button class="btn" data-a="close">Close</button><button class="btn pri" data-a="confirm"${changed ? '' : ' disabled'}>Confirm</button>` +
       `<div class="sure${st.sure ? ' on' : ''}"><span>Reset all points to ${STAT_START}? You get all ${p.pointsTotal()} points back. This is free.</span><button class="btn" data-a="no">Keep</button><button class="btn pri" data-a="yes">Yes, reset</button></div></div></div>`;
   }
@@ -83,7 +96,7 @@ export function createPanels(game, root, ui) {
       }).join('') + '</div>';
     });
     let d;
-    if (st.sel.p !== undefined) { const q = PASS[st.sel.p]; d = `<b>${q[1]}<i>Passive, always on</i></b><span>${q[2]}</span>`; }
+    if (st.sel.p !== undefined) { const q = PASS[st.sel.p], lock = q[3] !== undefined && (p.stage?.() ?? 0) < q[3]; d = `<b>${q[1]}<i>Passive, ${lock ? 'locked: ' + AWAKENING[q[3]].name : 'always on'}</i></b><span>${q[2]}</span>`; }
     else if (st.sel.b) d = `<b>${name}<i>Base skill &middot; ${BASE[key][0]}</i></b><span>${BASE[key][1]}</span>`;
     else {
       const L = TIERS[st.sel.t], o = UPGRADES[key][L][st.sel.o], op = p.level >= L, c = ch[`${key}.${L}`];
@@ -174,6 +187,7 @@ export function createPanels(game, root, ui) {
     else if (a === 'no') st.sure = false;
     else if (a === 'yes') { p.resetStats(); game.refreshStats?.(); st.ad = Object.fromEntries(KEYS.map(q => [q, 0])); st.sure = false; }
     else if (a === 'skview') { st.skView = +el.dataset.v; awaken.reset(); }
+    else if (a === 'dsel') st.dsel = st.dsel === k ? null : k;
     else if (a === 'tab') { st.tab = +el.dataset.i; st.sel = { b: 1 }; }
     else if (a === 'base') st.sel = { b: 1 };
     else if (a === 'pass') st.sel = { p: +el.dataset.i };

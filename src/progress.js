@@ -1,28 +1,37 @@
 // Level, XP, stat points, skill choices and the save in localStorage.
-// Save v4: versioned, validated on load, backup key, corrupt data kept aside, debounced writes, export/import.
+// Save v5: versioned, validated on load, backup key, corrupt data kept aside, debounced writes, export/import.
 // v3 (Batch B) adds equipment: bag, equip (8 slots), shards (Rune Shards), uniques (first-kill record), ground (dropped items), nextId.
 // v4 (Batch C1) adds awakening and Rune Echoes: echoes (roster), activeEchoes, echoesCalled, bossKills, trialDone, loadout.
-// Downgrade guard: each version has its own keys, so old code (v1-v3) can never write over the newer data. The old keys are read only:
-// the first v4 boot migrates them, and progress that an old copy made later (another tab, a cached copy) is added back.
+// v5 (Batch C2) adds enhance (Rune Shard Enhancement level per equipment slot), mythicPity (bad-luck protection), Mythic items,
+// and a loadout of 4 skills out of 5 (Rune Mend).
+// v6 (Batch C3) adds INT (6 stats). From v5 and older: all stat points come back once (C3-9, p.statsFreed, a toast), crit values keep
+// their roll quality in the new ranges and Legendary / Mythic items get their missing secondary stat (C3-7, items.migrateItemV6).
+// Downgrade guard: each version has its own keys, so old code (v1-v4) can never write over the newer data. The old keys are read only:
+// the first v5 boot migrates them, and progress that an old copy made later (another tab, a cached copy) is added back.
 // A save from a newer version is never overwritten: this copy plays read only (p.readOnly) and shows a notice.
-import { POINTS_PER_LEVEL, STAT_START, STAT_MAX, MAX_LEVEL, xpToNext, UPGRADES, UNIQUES, ITEM_RULES as IR, ECHO_RULES as ER, ECHO_SOURCES, LOOT_TABLES, MONSTERS, SKILL_POOL } from './config.js';
+import { POINTS_PER_LEVEL, STAT_START, STAT_MAX, STAT_KEYS, MAX_LEVEL, xpToNext, UPGRADES, UNIQUES, ITEM_RULES as IR, ECHO_RULES as ER, ECHO_SOURCES, LOOT_TABLES, MONSTERS, DEFAULT_LOADOUT, ENHANCE } from './config.js';
 import { derive, mergeMods } from './stats.js';
-import { SLOT_KEYS, validateItem, gearMods, salvageValue, sortItems, isProtected } from './items.js';
-import { stageOf, stageInfo, xpNeed, addXp as echoAddXp } from './echoes/rules.js';
+import { SLOT_KEYS, validateItem, gearMods, salvageValue, sortItems, isProtected, enhanceCost, migrateItemV6 } from './items.js';
+import { stageOf, stageInfo, xpNeed, addXp as echoAddXp, validLoadout } from './echoes/rules.js';
 
-const KEY = 'runeblade.save.v4';          // main save, v4 and later
-const BAK = 'runeblade.save.v4.bak';      // last good save, written at each boot and before an import
+const KEY = 'runeblade.save.v6';          // main save, v6 and later
+const BAK = 'runeblade.save.v6.bak';      // last good save, written at each boot and before an import
+const V5 = 'runeblade.save.v5', V5_BAK = 'runeblade.save.v5.bak'; // v5 keys (Batch C2): read, never written
+const V4 = 'runeblade.save.v4', V4_BAK = 'runeblade.save.v4.bak'; // v4 keys (Batch C1): read, never written
 const BAD = 'runeblade.save.corrupt';     // raw text of a main save that could not be read
 const V3 = 'runeblade.save.v3', V3_BAK = 'runeblade.save.v3.bak'; // v3 keys: read, never written
 const OLD = 'runeblade.save.v1', OLD_BAK = 'runeblade.save.bak'; // v1/v2 keys (data without `v` is v1): read, never written
-const VERSION = 4, SAVE_DELAY_MS = 1000, MAX_SHARDS = 1e9, MAX_GROUND = 1000;
+const VERSION = 6, SAVE_DELAY_MS = 1000, MAX_SHARDS = 1e9, MAX_GROUND = 1000;
 // ?echotest (debug perf test): the save is read but never written (p.memOnly), so the test cannot change the player's progress.
 const MEM_ONLY = typeof location !== 'undefined' && new URLSearchParams(location.search).has('echotest');
-const STATS = ['str', 'agi', 'luk', 'dex', 'vit'];
+const STATS = STAT_KEYS; // C3: str agi int dex luk vit
 
 const noEquip = () => Object.fromEntries(SLOT_KEYS.map(k => [k, null]));
+const noEnhance = () => Object.fromEntries(SLOT_KEYS.map(k => [k, 0]));
+const MAX_PITY = 10000;
 export const freshSave = () => ({ v: VERSION, level: 1, xp: 0, alloc: Object.fromEntries(STATS.map(k => [k, STAT_START])), choices: {}, zoom: 0.5, pos: null, waystones: ['camp'],
-  bag: [], equip: noEquip(), shards: 0, uniques: [], ground: [], nextId: 1, echoes: [], activeEchoes: [], echoesCalled: false, bossKills: [], trialDone: false, loadout: [...SKILL_POOL], oldSeen: '' });
+  bag: [], equip: noEquip(), shards: 0, uniques: [], ground: [], nextId: 1, echoes: [], activeEchoes: [], echoesCalled: false, bossKills: [], trialDone: false, loadout: [...DEFAULT_LOADOUT],
+  enhance: noEnhance(), mythicPity: 0, oldSeen: '' });
 // Short fingerprint of the old key's text: a new value means old code wrote it after the last check.
 const fingerprint = t => { let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + t.length.toString(36); };
 
@@ -31,11 +40,23 @@ const num = (v, d) => typeof v === 'number' ? (Number.isFinite(v) ? v : d) : typ
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const upgradeAt = (skill, tier, opt) => Object.hasOwn(UPGRADES, skill) && Object.hasOwn(UPGRADES[skill], tier) ? UPGRADES[skill][tier][opt] : undefined;
 
-// v1 -> v2: same fields, adds `v`. v2 -> v3: equipment fields. v3 -> v4: echo fields. validateSave fills the defaults and seeds the boss kills from `uniques`.
+// v1 -> v2: same fields, adds `v`. v2 -> v3: equipment fields. v3 -> v4: echo fields. v4 -> v5: enhance + mythicPity (start at 0). validateSave fills the defaults and seeds the boss kills from `uniques`.
+// v5 -> v6 (C3): every stat back to STAT_START (all points free once, statsFreed = true when points had been spent), items through migrateItemV6.
 // Returns null for anything that is not a save object.
 export function migrateSave(o) {
   if (!isObj(o)) return null;
-  return num(o.v, 1) < VERSION ? { ...o, v: VERSION } : o;
+  const v = num(o.v, 1); if (v >= VERSION) return o;
+  const m = { ...o, v: VERSION };
+  if (v < 6) {
+    const a = isObj(o.alloc) ? o.alloc : {};
+    m.statsFreed = Object.values(a).some(x => num(x, STAT_START) > STAT_START);
+    m.alloc = Object.fromEntries(STATS.map(k => [k, STAT_START]));
+    const it = x => migrateItemV6(x);
+    if (isObj(o.equip)) m.equip = Object.fromEntries(Object.entries(o.equip).map(([k, x]) => [k, it(x)]));
+    if (Array.isArray(o.bag)) m.bag = o.bag.map(it);
+    if (Array.isArray(o.ground)) m.ground = o.ground.map(g => (isObj(g) ? { ...g, item: it(g.item) } : g));
+  }
+  return m;
 }
 
 // Items: valid and unique ids only. An equipped item in the wrong slot goes to the bag; a bag over the size goes to the ground.
@@ -83,8 +104,7 @@ function validateEchoes(o, level, uniques) {
   const trialDone = o.trialDone === true;
   const room = stageInfo(stageOf({ level, bossKills, trialDone })).echoes;
   const activeEchoes = Array.isArray(o.activeEchoes) ? [...new Set(o.activeEchoes.filter(t => seen.has(t)))].slice(0, room) : [];
-  const ids = Array.isArray(o.loadout) ? o.loadout : [];
-  const loadout = ids.length === SKILL_POOL.length && new Set(ids).size === ids.length && ids.every(k => SKILL_POOL.includes(k)) ? [...ids] : [...SKILL_POOL];
+  const loadout = validLoadout(o.loadout, stageOf({ level, bossKills, trialDone })) || [...DEFAULT_LOADOUT]; // 4 of the 5 skills, each open at this stage
   return { echoes, activeEchoes, echoesCalled: o.echoesCalled === true, bossKills, trialDone, loadout };
 }
 
@@ -107,7 +127,10 @@ export function validateSave(o) {
   if (Array.isArray(o.waystones)) for (const w of o.waystones) if (typeof w === 'string' && w && !waystones.includes(w)) waystones.push(w);
   const oldSeen = typeof o.oldSeen === 'string' ? o.oldSeen.slice(0, 24) : '';
   const gear = validateGear(o);
-  return { v: VERSION, level, xp, alloc, choices, zoom, pos, waystones, ...gear, ...validateEchoes(o, level, gear.uniques), oldSeen };
+  const enhance = noEnhance();
+  if (isObj(o.enhance)) for (const k of SLOT_KEYS) enhance[k] = clamp(Math.floor(num(o.enhance[k], 0)), 0, ENHANCE.max);
+  const mythicPity = clamp(Math.floor(num(o.mythicPity, 0)), 0, MAX_PITY);
+  return { v: VERSION, level, xp, alloc, choices, zoom, pos, waystones, ...gear, ...validateEchoes(o, level, gear.uniques), enhance, mythicPity, oldSeen, statsFreed: o.statsFreed === true };
 }
 
 const getRaw = k => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -123,21 +146,23 @@ export function createProgress(game) {
   let s, loadedFrom = 'fresh', readOnly = false, oldAdded = 0;
   const main = readKey(KEY);
   if (main.bad) store(BAD, main.raw); // keep the unreadable text, never lose it
-  for (const [k, from] of [[KEY, 'main'], [BAK, 'backup'], [V3, 'old'], [V3_BAK, 'old'], [OLD, 'old'], [OLD_BAK, 'old']]) {
+  for (const [k, from] of [[KEY, 'main'], [BAK, 'backup'], [V5, 'old'], [V5_BAK, 'old'], [V4, 'old'], [V4_BAK, 'old'], [V3, 'old'], [V3_BAK, 'old'], [OLD, 'old'], [OLD_BAK, 'old']]) {
     const r = k === KEY ? main : readKey(k);
     if (r.data) { s = r.data; loadedFrom = from; readOnly = r.from > VERSION; break; }
   }
   s ||= freshSave();
   if (main.bad) console.warn(`runeblade: save unreadable (kept in ${BAD}), loaded from ${loadedFrom}`);
-  // Progress that old code made on an old key (v3 or v1) after the last check: take the furthest one when it is ahead (items and echoes stay as they are).
-  const v3Raw = getRaw(V3), oldRaw = getRaw(OLD), seen = v3Raw == null && oldRaw == null ? '' : fingerprint((v3Raw ?? '') + '\u0000' + (oldRaw ?? ''));
+  // Progress that old code made on an old key (v5, v4, v3 or v1) after the last check: take the furthest one when it is ahead (items and echoes stay as they are).
+  // The v4 and v5 texts join the fingerprint when they exist (a v4 or v5 copy that plays later changes it).
+  const v5Raw = getRaw(V5), v4Raw = getRaw(V4), v3Raw = getRaw(V3), oldRaw = getRaw(OLD);
+  const seen = v3Raw == null && oldRaw == null && v4Raw == null && v5Raw == null ? '' : fingerprint((v3Raw ?? '') + '\u0000' + (oldRaw ?? '') + (v4Raw == null ? '' : '\u0000' + v4Raw) + (v5Raw == null ? '' : '\u0001' + v5Raw));
   if (!readOnly && seen !== s.oldSeen) {
     const ahead = (a, b) => !b || a.level > b.level || (a.level === b.level && a.xp > b.xp);
     let o = null;
-    if (loadedFrom !== 'old') for (const c of [readKey(V3).data, readKey(OLD).data]) if (c && ahead(c, o)) o = c;
+    if (loadedFrom !== 'old') for (const c of [readKey(V5).data, readKey(V4).data, readKey(V3).data, readKey(OLD).data]) if (c && ahead(c, o)) o = c;
     if (o && ahead(o, s)) {
-      oldAdded = o.level;
-      Object.assign(s, { level: o.level, xp: o.xp, alloc: o.alloc, choices: o.choices, waystones: [...new Set([...s.waystones, ...o.waystones])] });
+      oldAdded = o.level; // an old key's allocation comes through migrateSave: all points free (C3-9)
+      Object.assign(s, { level: o.level, xp: o.xp, alloc: o.alloc, choices: o.choices, waystones: [...new Set([...s.waystones, ...o.waystones])], statsFreed: s.statsFreed || o.statsFreed });
     }
     s.oldSeen = seen;
   }
@@ -146,6 +171,9 @@ export function createProgress(game) {
     if (loadedFrom !== 'fresh') store(BAK, JSON.stringify(s));
   }
   try { navigator.storage?.persist?.()?.catch?.(() => {}); } catch { /* not supported */ }
+  // C3-9: the v6 migration gave all stat points back. Shown once (overlay toast), then cleared in the save.
+  const statsFreed = !readOnly && s.statsFreed === true;
+  if (statsFreed) { s.statsFreed = false; store(KEY, JSON.stringify(s)); }
 
   const p = {
     loadedFrom,
@@ -153,6 +181,7 @@ export function createProgress(game) {
     get readOnly() { return readOnly; },
     memOnly: MEM_ONLY, // ?echotest: progress is kept in memory only
     oldAdded, // > 0 = progress from an old copy of the game was added at boot (that level)
+    statsFreed, // true = the C3 save update gave all stat points back at this boot (toast once)
     get level() { return s.level; }, get xp() { return s.xp; }, get alloc() { return { ...s.alloc }; },
     get choices() { return { ...s.choices }; }, get zoom() { return s.zoom; },
     xpToNext: () => xpToNext(s.level),
@@ -198,7 +227,7 @@ export function createProgress(game) {
     equipped: () => ({ ...s.equip }),
     get shards() { return s.shards; },
     bagFull: () => s.bag.length >= IR.bagSize,
-    gearMods: () => gearMods(s.equip),
+    gearMods: () => gearMods(s.equip, s.enhance),
     newId() { const id = 'i' + (s.nextId++).toString(36); save(); return id; },
     // Into the bag; false when the bag is full (the caller keeps the item).
     addItem(it) { if (p.bagFull()) return false; s.bag.push(it); save(); game.emit('bag', p); return true; },
@@ -235,6 +264,21 @@ export function createProgress(game) {
     // Dropped items not picked up yet: [{ item, x, z }] (saved, so a full bag never loses them).
     ground: () => s.ground,
     setGround(list) { s.ground = list.map(g => ({ item: g.item, x: g.x, z: g.z })); save(); },
+    // ---- Rune Shard Enhancement (Batch C2): per slot, never fails. Returns { ok, level, cost, error }.
+    enhanceLevels: () => ({ ...s.enhance }),
+    enhanceLevel: slot => s.enhance[slot] ?? 0,
+    enhance(slot) {
+      if (!Object.hasOwn(s.enhance, slot)) return { ok: false, error: 'No such slot' };
+      const lv = s.enhance[slot], cost = enhanceCost(lv + 1);
+      if (lv >= ENHANCE.max) return { ok: false, level: lv, cost: 0, error: 'Max level' };
+      if (s.shards < cost) return { ok: false, level: lv, cost, error: 'Not enough Rune Shards' };
+      s.shards -= cost; s.enhance[slot] = lv + 1; changed(); flush(); game.emit('bag', p); game.emit('enhance', { slot, level: lv + 1, cost });
+      return { ok: true, level: lv + 1, cost };
+    },
+    // ---- Mythic (Batch C2): bad-luck protection count, and the slots that already hold a Mythic (bag or equipment)
+    get mythicPity() { return s.mythicPity; },
+    setMythicPity(n) { s.mythicPity = clamp(Math.floor(+n || 0), 0, MAX_PITY); save(); },
+    mythicSlots: () => [...new Set([...s.bag, ...Object.values(s.equip)].filter(it => it?.rarity === 'mythic' && !it.unique).map(it => it.slot))],
     uniquesGiven: () => [...s.uniques],
     markUnique(key) { if (!s.uniques.includes(key)) { s.uniques.push(key); save(); } },
 
@@ -272,10 +316,10 @@ export function createProgress(game) {
     get trialDone() { return s.trialDone; },
     setTrialDone() { if (s.trialDone) return; s.trialDone = true; save(); checkStage(); },
     loadout: () => [...s.loadout],
-    // 4 ids, a permutation of SKILL_POOL. Returns false when not valid.
+    // 4 different ids out of SKILL_POOL, each open at the current stage (Rune Mend from Soul Awakening). Returns false when not valid.
     setLoadout(ids) {
-      if (!Array.isArray(ids) || ids.length !== SKILL_POOL.length || new Set(ids).size !== ids.length || !ids.every(k => SKILL_POOL.includes(k))) return false;
-      s.loadout = [...ids]; save(); game.emit('progress', p); return true;
+      const lo = validLoadout(ids, p.stage()); if (!lo) return false;
+      s.loadout = lo; save(); game.emit('progress', p); return true;
     },
     save, flush,
     wipe() { s = { ...freshSave(), oldSeen: s.oldSeen }; stageSeen = 0; changed(); flush(); game.emit('bag', p); game.emit('echoes', p); }, // oldSeen kept: the old key's progress is not added back
@@ -297,7 +341,7 @@ export function createProgress(game) {
   function checkStage() {
     const st = p.stage();
     if (st <= stageSeen) { stageSeen = st; return; }
-    const from = stageSeen; stageSeen = st; flush();
+    const from = stageSeen; stageSeen = st; game.refreshStats?.(); flush(); // C3: Keen Edge comes with Rune Awakening
     for (let i = from + 1; i <= st; i++) game.emit('awakening', { stage: i, info: stageInfo(i) });
   }
   // A newer version wrote the save (another tab updated): stop writing, so its data stays.
@@ -306,9 +350,9 @@ export function createProgress(game) {
   function save() { if (!timer) timer = setTimeout(write, SAVE_DELAY_MS); }
   function flush() { if (timer) clearTimeout(timer); write(); }
   function changed() {
-    if (game.refreshStats) game.refreshStats(); else game.stats = derive(s.alloc, s.level, mergeMods(game.combat?.statMods?.(), gearMods(s.equip)));
+    if (game.refreshStats) game.refreshStats(); else game.stats = derive(s.alloc, s.level, mergeMods(game.combat?.statMods?.(), gearMods(s.equip, s.enhance)), stageOf(s));
     save(); game.emit('progress', p);
   }
-  game.stats = derive(s.alloc, s.level, gearMods(s.equip));
+  game.stats = derive(s.alloc, s.level, gearMods(s.equip, s.enhance), stageOf(s));
   return p;
 }

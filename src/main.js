@@ -87,7 +87,7 @@ game.cam = createCamera(game, canvas);
 // gear (equipped items) adds to the buffs; HP is clamped when max HP goes down (unequip)
 game.refreshStats = () => {
   const p = game.progress;
-  game.stats = derive(p.alloc, p.level, mergeMods(game.combat?.statMods?.(), p.gearMods()));
+  game.stats = derive(p.alloc, p.level, mergeMods(game.combat?.statMods?.(), p.gearMods()), p.stage()); // C3: Keen Edge from Rune Awakening
   const h = game.hero; if (h && h.hp > game.stats.maxHp) h.hp = game.stats.maxHp;
 };
 

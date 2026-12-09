@@ -34,7 +34,7 @@
 .rbui .dot.on { display: block; }
 
 /* stats */
-.rbui .sbody { flex: 1; display: flex; gap: 12px; padding: 6px 12px; min-height: 0; overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; }
+.rbui .sbody { flex: 1; display: flex; align-items: flex-start; gap: 12px; padding: 6px 12px; min-height: 0; overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; }
 .rbui .scol { flex: 1.25; display: flex; flex-direction: column; gap: 4px; }
 .rbui .dcol { flex: 1; background: #0f1620; border: 1px solid var(--line); border-radius: 14px; padding: 6px 12px; display: flex; flex-direction: column; }
 .rbui .srow { height: 48px; display: flex; align-items: center; gap: 8px; background: var(--pan2); border: 1px solid var(--line); border-radius: 12px; padding: 0 2px 0 12px; }
@@ -45,14 +45,16 @@
 .rbui .srow .v { width: 58px; text-align: center; font-weight: 700; font-size: 16px; }
 .rbui .srow .v em { font-style: normal; color: var(--ok); font-size: 13px; }
 .rbui .dh { font-size: 12px; color: var(--mut); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 2px; }
-.rbui .drow { display: flex; align-items: center; height: 32px; border-bottom: 1px solid #1d2937; font-size: 14px; }
-.rbui .drow:last-of-type { border-bottom: 0; }
-.rbui .drow .k { flex: 1; color: var(--mut); }
-.rbui .drow .a { width: 64px; text-align: right; }
-.rbui .drow .ar { width: 20px; text-align: center; color: var(--mut); }
-.rbui .drow .b { width: 64px; text-align: right; font-weight: 700; }
-.rbui .drow .d { width: 58px; text-align: right; font-weight: 700; color: var(--ok); font-size: 13px; }
+/* C3: result list in 2 columns; each row is a button that opens its breakdown */
+.rbui .dgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 8px; }
+.rbui .drow { display: flex; align-items: center; gap: 3px; min-height: 30px; border: 0; border-bottom: 1px solid #1d2937; background: none; color: var(--tx); font: inherit; font-size: 12.5px; padding: 0 2px; text-align: left; cursor: pointer; touch-action: manipulation; min-width: 0; }
+.rbui .drow .k { flex: 1; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rbui .drow .b { text-align: right; font-weight: 700; white-space: nowrap; }
+.rbui .drow .d { min-width: 22px; text-align: right; font-weight: 700; color: var(--ok); font-size: 11px; white-space: nowrap; }
 .rbui .drow.ch .b { color: var(--ok); }
+.rbui .drow.sel { background: #1a2636; border-radius: 6px; }
+.rbui .dbrk { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--pan2); font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
+.rbui .dbrk span { color: var(--tx); } .rbui .dbrk i { color: var(--mut); font-style: normal; }
 .rbui .dnote { margin-top: auto; font-size: 12px; color: var(--mut); }
 .rbui .pf { height: 60px; flex: none; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; padding: 0 12px; position: relative; }
 .rbui .pf .msg { color: var(--mut); font-size: 12px; }
@@ -190,6 +192,7 @@
 .rbui .los { flex: 1; min-width: 0; height: 48px; display: flex; align-items: center; gap: 7px; padding: 0 8px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--pan2); color: var(--tx); font: 600 13px system-ui, sans-serif; cursor: pointer; text-align: left; }
 .rbui .los .n { width: 20px; height: 20px; flex: none; border-radius: 50%; background: #0d141d; color: var(--mut); font: 800 12px/20px system-ui; font-style: normal; text-align: center; }
 .rbui .los span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rbui .los.spare { flex: 0 1 25%; border-style: dashed; color: var(--mut); } /* Batch C2: a skill not in the loadout */
 .rbui .los.sel { border-color: var(--acc); box-shadow: 0 0 10px color-mix(in srgb, var(--acc) 45%, transparent); }
 .rbui .trk { display: flex; gap: 8px; }
 .rbui .stg { flex: 1; min-width: 0; background: #0f1620; border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 8px 8px; opacity: .72; }
@@ -282,6 +285,13 @@
 .rbui .iline { font-size: 13px; color: var(--tx); padding-left: 10px; position: relative; }
 .rbui .iline:before { content: ""; position: absolute; left: 1px; top: 7px; width: 4px; height: 4px; background: var(--mut); transform: rotate(45deg); }
 .rbui .iline.main { font-weight: 700; }
+/* C3: roll quality bar and per-stat compare on item lines */
+.rbui .iline .rq { display: inline-block; vertical-align: middle; width: 34px; height: 5px; margin-left: 6px; border-radius: 3px; background: #24313f; position: relative; overflow: hidden; }
+.rbui .iline .rq i { position: absolute; left: 0; top: 0; bottom: 0; width: var(--q); background: var(--acc); }
+.rbui .iline .rqn { font-size: 11px; color: var(--mut); margin-left: 3px; }
+.rbui .iline .cv { font-size: 11px; font-weight: 700; margin-left: 4px; }
+.rbui .iline .cv.up { color: var(--ok); } .rbui .iline .cv.dn { color: var(--bad); }
+.rbui .iline.lost { color: var(--bad); font-size: 12px; }
 .rbui .iline.main:before { background: var(--acc); }
 .rbui .cmp-h { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 12px; color: var(--mut); }
 .rbui .crow { display: flex; align-items: center; height: 22px; font-size: 13px; gap: 4px; }
@@ -299,6 +309,14 @@
 .rbui .hint .bad, .rbui .bad { color: var(--bad); }
 .rbui .enh { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--mut); background: var(--pan2); border: 1px dashed var(--line); border-radius: 10px; padding: 6px 8px; margin-top: auto; }
 .rbui .enh .ico { color: #7fd8ff; flex: none; }
+/* Batch C2: slot enhancement, unique passives */
+.rbui .cell .enl { position: absolute; right: 2px; top: 1px; font: 800 10px/1 system-ui, sans-serif; color: #7fd8ff; text-shadow: 0 1px 0 #000; font-style: normal; }
+.rbui .enhb { margin-top: 8px; }
+.rbui .enhb .enh { margin-top: 0; border-style: solid; }
+.rbui .dact .enhbtn { flex: 1.5 1 0; white-space: nowrap; padding-left: 4px; padding-right: 4px; } /* the step (+N) is in the block above */
+
+.rbui .env { color: var(--mut); font-size: 11px; }
+.rbui .iline.psv { font-size: 12px; margin-top: 4px; }
 .rbui .sure2 { font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
 .rbui .dot.full { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
 .rbui .toast.loot { font-size: 16px; border-color: #ffffff55; }

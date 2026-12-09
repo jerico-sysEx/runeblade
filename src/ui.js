@@ -1,5 +1,6 @@
 // UI module: HUD, touch + keyboard input, mini-map, panels, toasts. See src/CONTRACT.md (ui.js).
-import { AREAS, MONSTERS, SLOTS, SKILL_POOL } from './config.js';
+import { AREAS, MONSTERS, SLOTS, DEFAULT_LOADOUT } from './config.js';
+import { shownSkills } from './echoes/rules.js';
 import { itemName, itemColor, rarityLabel } from './items.js';
 import { createHud } from './ui/hud.js';
 import { createMinimap } from './ui/minimap.js';
@@ -48,11 +49,11 @@ export async function init(game) {
   layout(); window.addEventListener('resize', layout);
 
   hud = createHud(game); root.appendChild(hud.el);
-  // skill buttons follow progress.loadout(): Echo Call only from Rune Awakening (stage 1); chips follow the active echoes
+  // skill buttons follow progress.loadout(): echoes/rules.shownSkills (Echo Call from Rune Awakening, Rune Mend from Soul Awakening); chips follow the active echoes
   ui.skillIds = [];
   ui.syncSkills = () => {
-    const p = game.progress, stage = p?.stage?.() ?? 0, lo = p?.loadout?.() || SKILL_POOL;
-    const ids = stage >= 1 ? lo : lo.filter(s => s !== 'echoCall'), key = ids.join();
+    const p = game.progress, stage = p?.stage?.() ?? 0, lo = p?.loadout?.() || DEFAULT_LOADOUT;
+    const ids = shownSkills(lo, stage), key = ids.join();
     if (key !== ui._skKey) { ui._skKey = key; ui.skillIds = ids; hud.setSkills(ids); }
   };
   ui.syncEchoes = () => {
@@ -101,6 +102,7 @@ export async function init(game) {
   game.on('lootPickup', ({ item }) => { overlay.toast(nm(item), `${rarityLabel(item)} ${SLOTS[item.slot].name} &middot; Lv ${item.ilvl}`, 'loot'); ui.refreshDots(); });
   game.on('bagFull', () => { overlay.toast('Bag full', 'Salvage in the Bag to pick this up. It stays on the ground.', 'warn'); ui.refreshDots(); });
   game.on('lootSalvaged', ({ item, shards, auto }) => overlay.toast(auto ? `+${shards} Rune Shards` : 'Too many items on the ground', `${itemName(item)} ${auto ? 'auto-' : ''}salvaged${auto ? '' : `: +${shards} Rune Shards`}`, 'loot'));
+  game.on('mythicDrop', ({ item }) => overlay.toast('Mythic!', `${nm(item)} &middot; ${SLOTS[item.slot].name} &middot; Lv ${item.ilvl}`, 'boss')); // Batch C2
   game.on('lootWaiting', ({ item }) => overlay.toast('Ground full', `${itemName(item)} is kept. It appears next to you when you pick up an item.`, 'warn'));
   ui.refreshDots();
 }

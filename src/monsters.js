@@ -175,7 +175,7 @@ function hitMonster(m, dmg, opts) {
   if (!m.alive) return;
   dmg = +dmg || 0; opts = opts || {};
   const ally = opts.ally || null;
-  if (opts.source === 'echo') m._cbSource = null; // combat.js reads _cbSource on 'kill': an echo kill is not a Rupture kill (no Rune Refund / Overforge)
+  if (ally) m._cbSource = null; // combat.js reads _cbSource on 'kill': an ally echo kill is not a hero kill (no Rune Refund / Overforge / Grave Hunger); the hero's own Runeforge echo strike stays a hero kill
   m.hp -= dmg; m.flash = 0.12; m.hitT = 0.35; m.lastHit = game.time;
   const h = game.hero;
   if (!m.aggro && h && h.alive !== false && h.pos && m.state !== 'return') { m.aggro = true; if (m.state === 'idle') m.state = 'chase'; }

@@ -34,6 +34,7 @@ export function createOverlay(game, root) {
     if (p?.readOnly) readOnly();
     if (p?.memOnly) api.toast('Test mode', 'Progress is not saved (?echotest).', 'warn');
     if (p?.oldAdded) api.toast('Progress restored', `An older copy of the game reached level ${p.oldAdded}: added to this save.`);
+    if (p?.statsFreed) api.toast('Stats changed', 'Your points are free to place again (Stats panel).'); // C3-9: once, after the v6 save update
   });
 
   // ---- Rune Echoes (Batch C1)

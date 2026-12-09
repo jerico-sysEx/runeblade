@@ -8,6 +8,7 @@
 const CSS = `
 .dmg{position:absolute;pointer-events:none;transform:translate(-50%,-50%);font:900 18px/1 system-ui,sans-serif;color:#fff;
  text-shadow:0 0 2px #000,0 2px 0 #000,0 -1px 0 #000,1px 0 0 #000,-1px 0 0 #000;animation:dmgUp .8s ease-out forwards;white-space:nowrap}
+.dmg.miss{color:#c3cbd6;font-size:15px;letter-spacing:1px}.dmg.evade{color:#6fe3ff;font-size:16px;letter-spacing:1px}.dmg.heal{color:#5cf08a;font-size:15px}
 @keyframes dmgUp{0%{opacity:0;transform:translate(-50%,-30%) scale(.7)}15%{opacity:1;transform:translate(-50%,-60%) scale(1.1)}100%{opacity:0;transform:translate(-50%,-220%) scale(1)}}
 .crit{position:absolute;pointer-events:none;width:0;height:0;animation:critRise 1.1s ease-out forwards}
 @keyframes critRise{0%,55%{transform:translateY(0)}100%{transform:translateY(-34px)}}
@@ -35,13 +36,27 @@ function ensureCss() {
   const s = document.createElement('style'); s.id = 'dmg-css'; s.textContent = CSS; document.head.appendChild(s);
 }
 
-export function showHit(layer, x, y, value) {
+// color (optional): number colour (C3: violet magic damage).
+export function showHit(layer, x, y, value, color) {
   ensureCss();
   const d = document.createElement('div');
   d.className = 'dmg'; d.textContent = value.toLocaleString('en-US');
   d.style.left = x + 'px'; d.style.top = y + 'px';
+  if (color) d.style.color = color;
   layer.appendChild(d);
   setTimeout(() => d.remove(), 900);
+}
+
+// C3 combat text: kind 'miss' = the hero missed (grey "MISS" over the monster), 'evade' = the hero evaded (cyan "MISS" over the hero),
+// 'heal' = hero heal (green "+N"). Same drift as a normal hit.
+export function showMiss(layer, x, y, text = 'MISS', kind = 'miss') {
+  ensureCss();
+  const d = document.createElement('div');
+  d.className = 'dmg ' + kind; d.textContent = text;
+  d.style.left = x + 'px'; d.style.top = y + 'px';
+  layer.appendChild(d);
+  setTimeout(() => d.remove(), 900);
+  return d;
 }
 
 // rune: the hero's rune color (CSS color). hold: keep it on screen (for screenshots).

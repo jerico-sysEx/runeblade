@@ -11,10 +11,12 @@ const AB = [
 const SLOTS = [[33, 193], [113, 180], [173, 124], [240, 120]]; // right / bottom offsets of the 4 skill slots (the 4th opens at Rune Awakening)
 const SK = { // skill id -> label, icon, rune cost badge
   runeforge: ['Forge', 'forge', '2'], frenzy: ['Frenzy', 'frenzy', '3'], rupture: ['Rupture', 'rupture', '1+'], echoCall: ['Echo', 'echoCall', ''],
+  runeMend: ['Mend', 'runeMend', '2'], // Batch C2
 };
 const BUFFS = [
   ['runeforge', 'forge', 'var(--acc)'], ['frenzy', 'frenzy', '#ffb02a'], ['bloodrush', 'rush', '#ffd84a'],
   ['shield', 'shield', '#6ac8ff'], ['tailwind', 'wind', '#7be0b0'],
+  ['mend', 'runeMend', '#5cf0b4'], ['hunger', 'hunger', '#ffd65a'], // Batch C2: Rune Mend heal time, Grave Hunger stacks
 ];
 const MAX_RUNES = PASSIVES.runeHarvest.maxRunes;
 
@@ -95,7 +97,8 @@ export function createHud(game) {
       pips.forEach((p, i) => setCls(p, 'on', i < runes));
       // buffs
       const bf = cb?.buffs || {}, br = cb?.bloodrush;
-      const val = { runeforge: [bf.runeforge, 0], frenzy: [bf.frenzy, 0], bloodrush: [br?.stacks > 0 ? br.timeLeft : 0, br?.stacks || 0], shield: [bf.shield, 0], tailwind: [bf.tailwind, 0] };
+      const val = { runeforge: [bf.runeforge, 0], frenzy: [bf.frenzy, 0], bloodrush: [br?.stacks > 0 ? br.timeLeft : 0, br?.stacks || 0], shield: [bf.shield, 0], tailwind: [bf.tailwind, 0],
+        mend: [bf.mend, 0], hunger: [cb?.hunger?.stacks > 0 ? cb.hunger.timeLeft : 0, cb?.hunger?.stacks || 0] };
       for (const k in buffEls) {
         const b = buffEls[k], v = val[k], on = v[0] > 0;
         setCls(b.el, 'on', on);
