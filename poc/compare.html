@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Runeblade – current game vs visual PoC</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; background: #0b0d12; color: #e9e2d0; font: 13px/1.4 system-ui, sans-serif; }
+  header { padding: 10px 16px; display: flex; gap: 18px; align-items: baseline; flex-wrap: wrap; }
+  h1 { font-size: 15px; margin: 0; color: #e7b85a; letter-spacing: .04em; }
+  a { color: #ffd27a; }
+  main { display: flex; flex-wrap: wrap; gap: 16px; padding: 0 16px 16px; }
+  figure { margin: 0; }
+  figcaption { font-weight: 600; margin-bottom: 6px; color: #cfc6b0; }
+  .frame { width: 844px; height: 390px; border: 1px solid #2b3550; background: #000; overflow: hidden; }
+  .frame img { width: 844px; height: 390px; object-fit: cover; display: block; }
+  .frame iframe { width: 844px; height: 390px; border: 0; display: block; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Current game vs visual PoC (844 × 390)</h1>
+  <a href="../index.html" target="_blank" rel="noopener">Run the current game ↗</a>
+  <a href="./index.html">Back to the PoC</a>
+</header>
+<main>
+  <figure>
+    <figcaption>Current game (tests/shots/c1-fight.png)</figcaption>
+    <div class="frame"><img src="./compare/c1-fight.png" alt="Current game fight screenshot"></div>
+  </figure>
+  <figure>
+    <figcaption>PoC – live, Gameplay view</figcaption>
+    <div class="frame"><iframe src="./index.html?view=gameplay&amp;clean" title="PoC gameplay"></iframe></div>
+  </figure>
+</main>
+</body>
+</html>

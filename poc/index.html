@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Runeblade – visual PoC</title>
+<link rel="icon" href="data:,">
+<script type="importmap">
+{ "imports": {
+  "three": "../lib/three/build/three.module.js",
+  "three/addons/": "../lib/three/examples/jsm/",
+  "@pixiv/three-vrm": "./lib/three-vrm.module.js"
+} }
+</script>
+<style>
+  html, body { margin: 0; height: 100%; background: #07080c; overflow: hidden; touch-action: none;
+    -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  #stage { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); overflow: hidden; background: #0d1018; }
+  #stage > canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; }
+  #hud { position: absolute; inset: 0; pointer-events: none; }
+  #hud > button { pointer-events: auto; }   /* stand-in HUD only; hud.css sets its own .hit targets */
+  #hud.hidden { display: none; }
+  #viewmenu { position: absolute; left: 8px; top: 132px; z-index: 50; font: 600 11px/1 system-ui, sans-serif; color: #e9e2d0; }
+  #viewmenu button.toggle { background: rgba(14,16,24,.72); color: inherit; border: 1px solid rgba(231,184,90,.45); border-radius: 6px; padding: 5px 9px; cursor: pointer; font: inherit; }
+  #viewmenu ul { list-style: none; margin: 4px 0 0; padding: 4px; background: rgba(14,16,24,.88); border: 1px solid rgba(231,184,90,.35); border-radius: 6px; display: none; }
+  #viewmenu.open ul { display: block; }
+  #viewmenu li { padding: 5px 10px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+  #viewmenu li:hover { background: rgba(231,184,90,.18); }
+  #viewmenu li.on { color: #ffd27a; }
+  #perf { position: absolute; right: 6px; top: 58px; z-index: 50; font: 10px/1.35 ui-monospace, Consolas, monospace; color: #cfe8c8;
+    background: rgba(0,0,0,.55); padding: 4px 6px; border-radius: 4px; pointer-events: none; white-space: pre; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; color: #e7b85a; font: 600 13px system-ui, sans-serif; letter-spacing: .12em; z-index: 60; }
+  body.clean #viewmenu { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="hud"></div>
+  <div id="loading">LOADING…</div>
+</div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
