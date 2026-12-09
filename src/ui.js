@@ -1,5 +1,6 @@
 // UI module: HUD, touch + keyboard input, mini-map, panels, toasts. See src/CONTRACT.md (ui.js).
-import { AREAS, MONSTERS } from './config.js';
+import { AREAS, MONSTERS, SLOTS } from './config.js';
+import { itemName, itemColor, rarityLabel } from './items.js';
 import { createHud } from './ui/hud.js';
 import { createMinimap } from './ui/minimap.js';
 import { createInput } from './ui/input.js';
@@ -32,7 +33,7 @@ export async function init(game) {
   await new Promise(res => { link.onload = link.onerror = res; setTimeout(res, 1500); });
 
   const dm = load('runeblade.dmgNumbers', 'all');
-  game.settings = { dmgNumbers: DMG_VALUES.includes(dm) ? dm : 'all', autoSkills: load('runeblade.autoSkills', 'false') === 'true' };
+  Object.assign(game.settings ||= {}, { dmgNumbers: DMG_VALUES.includes(dm) ? dm : 'all', autoSkills: load('runeblade.autoSkills', 'false') === 'true' }); // keeps quality, fpsCap, volume from settings.js
   game.input.attackLocked = false;
 
   const host = game.layer || document.body;
@@ -48,7 +49,7 @@ export async function init(game) {
 
   ui.setSetting = (k, v) => { game.settings[k] = v; store('runeblade.' + k, v); if (k === 'autoSkills') hud.setAuto(v); panels.render(); };
   ui.onPause = () => { input.releaseAll(); };
-  ui.refreshDots = () => { const d = panels.dots(); hud.setDots(d[0], d[1]); };
+  ui.refreshDots = () => { const d = panels.dots(); hud.setDots(d[0], d[1], d[2], d[3]); };
   const ctl = { toggle: n => panels.toggle(n), closeAll: () => panels.close(), isOpen: () => panels.isOpen() };
   panels = createPanels(game, root, ui);
   input = createInput(game, root, hud.el, ui, ctl);
@@ -59,7 +60,7 @@ export async function init(game) {
     const b = e.target.closest('[data-a]'); if (!b) return;
     if (b.blur) b.blur();
     const a = b.dataset.a;
-    if (a === 'stats' || a === 'skills' || a === 'menu') panels.toggle(a);
+    if (a === 'stats' || a === 'skills' || a === 'menu' || a === 'bag') panels.toggle(a);
     else if (a === 'mmin') mm.zoomBy(0.25);
     else if (a === 'mmout') mm.zoomBy(-0.25);
     else if (a === 'auto') ui.setSetting('autoSkills', !game.settings.autoSkills);
@@ -77,6 +78,12 @@ export async function init(game) {
   game.on('waystoneUnlocked', ({ id }) => { const w = (game.world?.waystones || []).find(q => q.id === id); overlay.toast('Waystone unlocked', w?.name || id); });
   game.on('autoPause', () => { panels.close(); input.releaseAll(); overlay.showPause(); });
   game.on('travel', () => input.unlock());
+  // loot (loot.js)
+  const nm = it => `<span style="color:${itemColor(it)}">${itemName(it)}</span>`;
+  game.on('lootPickup', ({ item }) => { overlay.toast(nm(item), `${rarityLabel(item)} ${SLOTS[item.slot].name} &middot; Lv ${item.ilvl}`, 'loot'); ui.refreshDots(); });
+  game.on('bagFull', () => { overlay.toast('Bag full', 'Salvage in the Bag to pick this up. It stays on the ground.', 'warn'); ui.refreshDots(); });
+  game.on('lootSalvaged', ({ item, shards, auto }) => overlay.toast(auto ? `+${shards} Rune Shards` : 'Too many items on the ground', `${itemName(item)} ${auto ? 'auto-' : ''}salvaged${auto ? '' : `: +${shards} Rune Shards`}`, 'loot'));
+  game.on('lootWaiting', ({ item }) => overlay.toast('Ground full', `${itemName(item)} is kept. It appears next to you when you pick up an item.`, 'warn'));
   ui.refreshDots();
 }
 

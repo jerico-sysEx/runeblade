@@ -1,7 +1,7 @@
 // Hero: "Crimson Edge" knight (concept B). Movement, animation state machine, blade rune glow, dust, blob shadow.
 // Contract: game.hero (see CONTRACT.md). Talks to other modules only through game; every other module is optional.
 import * as THREE from 'three';
-import { HERO } from './config.js';
+import { HERO, COMBAT_RULES, UPGRADE_VALUES } from './config.js';
 import { loadModel } from './fx/load.js';
 import { toonify, setVisible, glowSprite, glowTexture } from './fx/toon.js';
 
@@ -98,13 +98,14 @@ function addBladeGlow(sword) {
   for (const f of [0.14, 0.34, 0.54, 0.74, 0.92]) box(len * f, len * 0.045, bw * 0.62, bt * 1.6, base2);
   const halo = glowSprite(RUNE, len * 0.3); const hp = [0, 0, 0]; hp[ax] = startAxis + dir * len * 0.6; hp[wAx] = wc; hp[tAx] = tc;
   halo.position.set(...hp); sword.add(halo);
+  const bp = new THREE.Object3D(), bpp = [0, 0, 0]; bpp[ax] = startAxis + dir * len * 0.1; bpp[wAx] = wc; bpp[tAx] = tc; bp.position.set(...bpp); sword.add(bp); // weapon trail base point
   const tip = glowSprite(RUNE2, len * 0.16); const tp = [0, 0, 0]; tp[ax] = endAxis; tp[wAx] = wc; tp[tAx] = tc; tip.position.set(...tp); sword.add(tip);
   const fn = (level, t) => {
     const pulse = 0.85 + 0.15 * Math.sin(t * 4);
     for (const m of mats) m.color.copy(m.userData.base).multiplyScalar((1.2 + 2.4 * level) * pulse);
     halo.material.opacity = 0.1 + 0.15 * level; tip.material.opacity = 0.25 + 0.25 * level;
   };
-  fn.tip = tip;
+  fn.tip = tip; fn.base = bp;
   return fn;
 }
 
@@ -196,6 +197,8 @@ export async function init(game) {
       return atkScale;
     },
     bladeTip(out = new THREE.Vector3()) { return glow.tip.getWorldPosition(out); },
+    bladeBase(out = new THREE.Vector3()) { return glow.base.getWorldPosition(out); },
+    hitStop(t) { stopT = Math.max(stopT, t); }, // freeze the animation for t seconds (crit or Rupture hit); movement goes on
     setRuneGlow(level) { glowLevel = clamp(level, 0, 1); },
     respawn() {
       hero.alive = true; hero.invulnerable = false;
@@ -206,7 +209,7 @@ export async function init(game) {
       play('idle');
     },
   };
-  let glowLevel = 0.25;
+  let glowLevel = 0.25, stopT = 0;
   game.hero = hero;
 
   function die() {
@@ -274,14 +277,14 @@ export async function init(game) {
     const locked = (game.combat?.lockMove ?? 0) > 0;
     let moving = false;
     if (hero.alive && !locked && len > 0.08) {
-      const k = HERO.moveSpeed * ((game.combat?.buffs?.tailwind ?? 0) > 0 ? 1.2 : 1);
+      const k = HERO.moveSpeed * (1 + (game.stats?.moveSpeed || 0) / 100) * ((game.combat?.buffs?.tailwind ?? 0) > 0 ? UPGRADE_VALUES.tailwindSpeed : 1); // gear move speed
       const nx = pos.x + mx * k * dt, nz = pos.z + mz * k * dt, speed = Math.hypot(mx, mz) * k;
       const w = world(), r = hero.radius;
       if (!w?.blocked || !w.blocked(nx, nz, r)) { pos.x = nx; pos.z = nz; moving = true; }
       else if (!w.blocked(nx, pos.z, r)) { pos.x = nx; moving = true; }
       else if (!w.blocked(pos.x, nz, r)) { pos.z = nz; moving = true; }
       const want = Math.atan2(-mx, -mz);
-      hero.facing += angDiff(hero.facing, want) * (1 - Math.exp(-dt * 16));
+      if (!(game.combat?.faceLockT > 0)) hero.facing += angDiff(hero.facing, want) * (1 - Math.exp(-dt * 16)); // locked from swing start to the hit frame
       speedNow = speed;
     }
     pos.y = groundAt(pos.x, pos.z);
@@ -294,7 +297,8 @@ export async function init(game) {
       if (LOCO[curName]) play(wantBase, { timeScale: wantBase === 'run' ? speedNow / HERO.moveSpeed : 1 });
     } else if (moving && curName === 'run' && current) current.timeScale = clamp(speedNow / HERO.moveSpeed, 0.5, 1.6);
 
-    mixer.update(dt);
+    if (stopT > 0) stopT -= dt;
+    mixer.update(stopT > 0 ? dt * COMBAT_RULES.hitStopHero : dt);
     glow(glowLevel, t);
 
     // blob shadow

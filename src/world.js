@@ -275,20 +275,28 @@ export async function init(game) {
   game.on('waystoneUnlocked', e => { unlocked.add(e.id); const w = waystones.find(s => s.id === e.id); if (w) w.flare = 1.2; });
 
   // ---------- world object ----------
-  game.world = { size: SIZE, heightAt: data.heightAt, areaAt: data.areaAt, camp: data.camp, colliders: data.colliders, blocked: data.blocked, spawnZones: data.spawnZones, bossSpots: data.bossSpots, paths: data.paths, waystones: data.waystones };
+  // sun shadow map size (0 = no shadows); a new size frees the old map. renderer.shadowMap.enabled stays on.
+  const setShadowQuality = size => {
+    sun.castShadow = size > 0;
+    if (size > 0 && sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); sun.shadow.map?.dispose(); sun.shadow.map = null; }
+  };
+  game.world = { size: SIZE, heightAt: data.heightAt, areaAt: data.areaAt, camp: data.camp, colliders: data.colliders, blocked: data.blocked, spawnZones: data.spawnZones, bossSpots: data.bossSpots, paths: data.paths, waystones: data.waystones, setShadowQuality };
   if (debug) window.__game = game;
   // debug: ?at=x,z moves the hero there once everything is loaded (and looks there when there is no hero)
   if (dbgFocus) game.on('ready', () => { const h = game.hero; if (h?.pos) { h.pos.set(dbgFocus.x, data.heightAt(dbgFocus.x, dbgFocus.z), dbgFocus.z); game.cam?.update?.(0, true); } });
 
   // ---------- update ----------
   const wgt = { m: 0, f: 1, r: 0 }, fogC = new THREE.Color(), campFocus = { x: data.camp.x, z: data.camp.z };
-  const mixC = (key, out) => { out.setRGB(0, 0, 0); for (const [k, a] of [['meadow', wgt.m], ['forest', wgt.f], ['ruins', wgt.r]]) if (a > 0) { const c = MOOD[k][key]; out.r += c.r * a; out.g += c.g * a; out.b += c.b * a; } return out; };
+  const addC = (out, c, a) => { if (a > 0) { out.r += c.r * a; out.g += c.g * a; out.b += c.b * a; } };
+  const mixC = (key, out) => { out.setRGB(0, 0, 0); addC(out, MOOD.meadow[key], wgt.m); addC(out, MOOD.forest[key], wgt.f); addC(out, MOOD.ruins[key], wgt.r); return out; };
   const mixN = key => MOOD.meadow[key] * wgt.m + MOOD.forest[key] * wgt.f + MOOD.ruins[key] * wgt.r;
   const camLook = new THREE.Vector3();
-  let dbgT = 0, fx = { x: data.camp.x, z: data.camp.z };
+  let dbgT = 0, fx = { x: data.camp.x, z: data.camp.z }, campNear = true;
+  const focO = { x: 0, z: 0 };
 
   function update(dt, t) {
-    const hp = game.hero?.pos, foc = hp ? { x: hp.x, z: hp.z } : (dbgFocus || campFocus), fy = data.heightAt(foc.x, foc.z); fx = foc;
+    const hp = game.hero?.pos, src = hp || dbgFocus || campFocus, foc = focO; foc.x = src.x; foc.z = src.z;
+    const fy = data.heightAt(foc.x, foc.z); fx = foc;
     if (!game.hero) { // no hero yet (debug / other modules missing): look at the focus point from the game camera angle
       const d = dbgFocus?.d || 13, p = Math.PI / 4; camLook.set(foc.x, fy + 1.1, foc.z);
       game.camera.position.set(camLook.x, camLook.y + Math.sin(p) * d, camLook.z + Math.cos(p) * d); game.camera.lookAt(camLook);
@@ -305,14 +313,14 @@ export async function init(game) {
     const lim = scene.fog.far + 8;
     for (const c of chunks) { const dx = Math.max(c.x0 - foc.x, 0, foc.x - c.x1), dz = Math.max(c.z0 - foc.z, 0, foc.z - c.z1); c.group.visible = dx * dx + dz * dz < lim * lim; }
     // camp fx
-    const dcamp = Math.hypot(foc.x - CAMP_O.x, foc.z - CAMP_O.z), near = dcamp < 70;
-    fireGlow.visible = lampGlow.visible = near;
+    const dcamp = Math.hypot(foc.x - CAMP_O.x, foc.z - CAMP_O.z), near = campNear = campNear ? dcamp < 76 : dcamp < 64; // hysteresis: toggling the lights recompiles the shaders
+    fireGlow.visible = lampGlow.visible = fireLight.visible = lampLight.visible = near;
     if (near) {
-      flames.forEach(f => { const k = 0.85 + 0.2 * Math.sin(t * 11 + f.userData.ph) + 0.1 * Math.sin(t * 23 + f.userData.ph * 3); f.scale.set(1 + 0.08 * Math.sin(t * 9 + f.userData.ph), k, 1 + 0.08 * Math.cos(t * 8)); f.rotation.y = t * 2; });
+      for (let i = 0; i < flames.length; i++) { const f = flames[i], k = 0.85 + 0.2 * Math.sin(t * 11 + f.userData.ph) + 0.1 * Math.sin(t * 23 + f.userData.ph * 3); f.scale.set(1 + 0.08 * Math.sin(t * 9 + f.userData.ph), k, 1 + 0.08 * Math.cos(t * 8)); f.rotation.y = t * 2; }
       const fl = 0.85 + 0.15 * Math.sin(t * 13) + 0.08 * Math.sin(t * 29); fireLight.intensity = 28 * fl; fireGlow.material.opacity = 0.5 + 0.2 * fl; fireGlow.scale.setScalar(4.5 + fl);
       lampLight.intensity = 9 * (0.9 + 0.1 * Math.sin(t * 7.3)); lampGlow.material.opacity = 0.8 + 0.15 * Math.sin(t * 7.3);
       const pa = sparks.geometry.attributes.position;
-      sp.forEach((s, i) => { s.p = (s.p + dt * 0.35) % 1; pa.setXYZ(i, Math.cos(s.a + t) * s.r * (1 + s.p), 0.4 + s.p * 3.2, Math.sin(s.a + t) * s.r * (1 + s.p)); }); pa.needsUpdate = true;
+      for (let i = 0; i < sparkN; i++) { const s = sp[i]; s.p = (s.p + dt * 0.35) % 1; pa.setXYZ(i, Math.cos(s.a + t) * s.r * (1 + s.p), 0.4 + s.p * 3.2, Math.sin(s.a + t) * s.r * (1 + s.p)); } pa.needsUpdate = true;
     } else { fireLight.intensity = 0; lampLight.intensity = 0; }
     // forest fx
     const wf = wgt.f; halo.visible = shafts.visible = ff.visible = wf > 0.02;
@@ -325,7 +333,7 @@ export async function init(game) {
     const wr = wgt.r; em.visible = fogPatches.visible = lamps.visible = campFx.pools.visible = wr > 0.02;
     if (wr > 0.02) {
       lamps.material.opacity = (0.8 + 0.12 * Math.sin(t * 6.1) + 0.05 * Math.sin(t * 15)) * wr; fogPatches.material.opacity = 0.2 * wr; em.material.opacity = (0.75 + 0.2 * Math.sin(t * 2.4)) * wr; campFx.pools.material.opacity = 0.18 * wr;
-      fp.forEach((f, i) => { const x = ((f.x + t * f.sp * 4 + 110) % 220) - 110; D.position.set(x, data.heightAt(x, f.z) + 0.9 + Math.sin(t * 0.3 + f.ph) * 0.15, f.z); D.rotation.set(0, 0, 0); D.scale.setScalar(f.s); D.updateMatrix(); fogPatches.setMatrixAt(i, D.matrix); }); fogPatches.instanceMatrix.needsUpdate = true;
+      for (let i = 0; i < NF; i++) { const f = fp[i], x = ((f.x + t * f.sp * 4 + 110) % 220) - 110; D.position.set(x, data.heightAt(x, f.z) + 0.9 + Math.sin(t * 0.3 + f.ph) * 0.15, f.z); D.rotation.set(0, 0, 0); D.scale.setScalar(f.s); D.updateMatrix(); fogPatches.setMatrixAt(i, D.matrix); } fogPatches.instanceMatrix.needsUpdate = true;
       const pa = em.geometry.attributes.position;
       for (let i = 0; i < EMN; i++) { const e = eb[i]; e.p = (e.p + dt * e.sp) % 1; const bx = wrap(e.x, foc.x, 60), bz = wrap(e.z, foc.z, 60); pa.setXYZ(i, bx + Math.sin(t * 0.4 + e.a) * 1.2, data.heightAt(bx, bz) + 0.3 + e.p * 9, bz + Math.cos(t * 0.3 + e.a) * 1.2); } pa.needsUpdate = true;
     }

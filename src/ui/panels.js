@@ -1,7 +1,9 @@
 // Stats panel, Skill tree, Menu and Travel list. Opening a panel pauses the game.
 import { STAT_INFO, STAT_MAX, STAT_START, UPGRADES, SKILLS, PASSIVES, HERO } from '../config.js';
 import { derive } from '../stats.js';
+import { gearMods } from '../items.js';
 import { ico } from './icons.js';
+import { createBag } from './bag.js';
 
 const KEYS = ['str', 'agi', 'luk', 'dex', 'vit'];
 const TIERS = [10, 20, 30];
@@ -23,13 +25,16 @@ const PASS = [
   ['crimson', 'Crimson Edge', `Crits heal ${P.crimsonEdge.healPctOnCrit}% max HP.`],
 ];
 const DMG = [['all', 'All'], ['crits', 'Crits only'], ['off', 'Off']];
+const GFX = [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
+const VOL = [['Off', 0], ['Low', 0.35], ['Med', 0.7], ['High', 1]];
 
 export function createPanels(game, root, ui) {
-  const st = { ad: Object.fromEntries(KEYS.map(k => [k, 0])), sure: false, tab: 0, sel: { b: 1 }, wipe: false };
+  const st = { ad: Object.fromEntries(KEYS.map(k => [k, 0])), sure: false, tab: 0, sel: { b: 1 }, wipe: false, msg: '' };
   const open = {}; // name -> overlay element
   let current = null;
   const mk = name => { const o = document.createElement('div'); o.className = 'ov'; o.dataset.panel = name; o.innerHTML = '<div class="dimr" data-a="close"></div><div class="mount"></div>'; root.appendChild(o); open[name] = o; return o; };
-  ['stats', 'skills', 'menu', 'travel'].forEach(mk);
+  ['stats', 'skills', 'menu', 'travel', 'bag'].forEach(mk);
+  const bag = createBag(game);
   const mount = n => open[n].querySelector('.mount');
   const noProg = '<div class="pan"><div class="ph"><h2>-</h2><span class="sp"></span><button class="btn" data-a="close">Close</button></div><div class="empty">Progress is not loaded.</div></div>';
 
@@ -41,7 +46,7 @@ export function createPanels(game, root, ui) {
   function statsHTML() {
     const p = pr(); if (!p) return noProg;
     const al = p.alloc, nw = Object.fromEntries(KEYS.map(k => [k, al[k] + st.ad[k]]));
-    const a = derive(al, p.level), b = derive(nw, p.level), lf = left(), changed = sum(st.ad) > 0;
+    const gm = p.gearMods ? p.gearMods() : gearMods({}), a = derive(al, p.level, gm), b = derive(nw, p.level, gm), lf = left(), changed = sum(st.ad) > 0;
     const rows = KEYS.map(k => {
       const v = nw[k];
       return `<div class="srow"><div class="nm">${STAT_INFO[k].label}</div><div class="ds">${STAT_INFO[k].per}</div><div class="ctl">` +
@@ -54,7 +59,7 @@ export function createPanels(game, root, ui) {
       return `<div class="drow${ch ? ' ch' : ''}"><div class="k">${label}</div><div class="a">${fmt(x, dp)}${u}</div><div class="ar">&rarr;</div><div class="b">${fmt(y, dp)}${u}</div><div class="d">${ch ? (d > 0 ? '+' : '') + fmt(d, dp) + u : ''}</div></div>`;
     }).join('');
     return `<div class="pan stats-root"><div class="ph"><h2>STATS</h2><span class="chip">Runeblade &middot; Lv <b>${p.level}</b></span><span class="sp"></span><span class="chip pts">Points left: <b>${lf}</b></span></div>` +
-      `<div class="sbody"><div class="scol">${rows}</div><div class="dcol"><div class="dh">Result</div>${drows}<div class="dnote">Includes Keen Edge. Caps: speed ${HERO.apsCap.toFixed(1)}/s, crit ${HERO.critCap}%.</div></div></div>` +
+      `<div class="sbody"><div class="scol">${rows}</div><div class="dcol"><div class="dh">Result</div>${drows}<div class="dnote">Includes Keen Edge and equipped items. Caps: speed ${HERO.apsCap.toFixed(1)}/s, crit ${HERO.critCap}%.</div></div></div>` +
       `<div class="pf"><button class="btn warn" data-a="reset">Reset (free)</button><span class="msg">${changed ? 'Preview only. Press Confirm to save.' : 'Spend points with the + buttons.'}</span><span class="sp"></span><button class="btn" data-a="close">Close</button><button class="btn pri" data-a="confirm"${changed ? '' : ' disabled'}>Confirm</button>` +
       `<div class="sure${st.sure ? ' on' : ''}"><span>Reset all points to ${STAT_START}? You get all ${p.pointsTotal()} points back. This is free.</span><button class="btn" data-a="no">Keep</button><button class="btn pri" data-a="yes">Yes, reset</button></div></div></div>`;
   }
@@ -86,12 +91,19 @@ export function createPanels(game, root, ui) {
   }
 
   function menuHTML() {
-    const z = Math.round((game.cam?.t ?? pr()?.zoom ?? 0.5) * 100), cur = game.settings.dmgNumbers;
+    const z = Math.round((game.cam?.t ?? pr()?.zoom ?? 0.5) * 100), cur = game.settings.dmgNumbers, S = game.settings;
+    const vi = VOL.reduce((b, v, i) => Math.abs(v[1] - S.volume) < Math.abs(VOL[b][1] - S.volume) ? i : b, 0);
+    const seg = (items, on, a) => `<div class="seg">${items.map(([v, l]) => `<button class="btn${on === v ? ' on' : ''}" data-a="${a}" data-v="${v}">${l}</button>`).join('')}</div>`;
     return `<div class="pan small"><div class="ph"><h2>MENU</h2><span class="sp"></span><button class="btn" data-a="close">Resume</button></div>` +
       `<div class="mrow"><span class="l">Camera zoom</span><input type="range" min="0" max="100" value="${z}" data-a="zoom" aria-label="camera zoom"></div>` +
       `<div class="mrow"><span class="l">Damage numbers</span><div class="seg">${DMG.map(([v, l]) => `<button class="btn${cur === v ? ' on' : ''}" data-a="dmg" data-v="${v}">${l}</button>`).join('')}</div></div>` +
       `<div class="mrow"><span class="l">Auto skills</span><div class="seg"><button class="btn${game.settings.autoSkills ? ' on' : ''}" data-a="autoon">On</button><button class="btn${game.settings.autoSkills ? '' : ' on'}" data-a="autooff">Off</button></div></div>` +
-      `<div class="mfoot"><button class="btn warn" data-a="wipe">Reset save</button><span class="msg">${st.wipe ? 'This erases level, stats and skills.' : ''}</span>` +
+      `<div class="mrow"><span class="l">Graphics</span>${seg(GFX.map(([v, l]) => [v, v === 'auto' && S.quality === 'auto' && game.gfx ? 'Auto: ' + game.gfx.level : l]), S.quality, 'gfx')}</div>` +
+      `<div class="mrow"><span class="l">FPS</span>${seg([[30, '30'], [60, '60']], S.fpsCap, 'fps')}</div>` +
+      `<div class="mrow"><span class="l">Volume</span>${seg(VOL.map(([l, v], i) => [i, l]), vi, 'vol')}</div>` +
+      `<div class="mrow"><span class="l">Auto-salvage<small>Common + Uncommon on pickup</small></span>${seg([[1, 'On'], [0, 'Off']], S.autoSalvage ? 1 : 0, 'asalv')}</div>` +
+      `<div class="mrow"><span class="l">Save file</span><div class="seg"><button class="btn" data-a="export">Export save</button><button class="btn" data-a="import">Import save</button></div></div>` +
+      `<div class="mfoot"><button class="btn warn" data-a="wipe">Reset save</button><span class="msg">${st.wipe ? 'This erases level, stats, skills, items and Rune Shards.' : st.msg}</span>` +
       (st.wipe ? '<button class="btn" data-a="wipeno">Keep</button><button class="btn pri" data-a="wipeyes">Erase</button>' : '') + '</div></div>';
   }
 
@@ -101,17 +113,38 @@ export function createPanels(game, root, ui) {
     return `<div class="pan small"><div class="ph"><h2>TRAVEL</h2><span class="sp"></span><button class="btn" data-a="close">Close</button></div>${rows || '<div class="tnote" style="color:var(--mut)">No waystone is unlocked yet.</div>'}${boss ? '<div class="tnote">You cannot travel while a boss fights you.</div>' : ''}</div>`;
   }
 
-  const HTML = { stats: statsHTML, skills: skillsHTML, menu: menuHTML, travel: travelHTML };
+  function exportSave() {
+    pr()?.flush?.(); const s = pr()?.exportSave?.();
+    if (!s) { st.msg = 'Export is not available.'; return; }
+    const d = new Date(), ymd = '' + d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+    const url = URL.createObjectURL(new Blob([s], { type: 'application/json' })), a = document.createElement('a');
+    a.href = url; a.download = `runeblade-save-${ymd}.json`; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000); st.msg = 'Save file exported.';
+  }
+  const file = document.createElement('input'); file.type = 'file'; file.accept = 'application/json'; file.hidden = true; root.appendChild(file);
+  file.addEventListener('change', async () => {
+    const f = file.files[0]; file.value = ''; if (!f) return;
+    try {
+      const r = pr()?.importSave?.(await f.text());
+      if (r?.ok) return location.reload();
+      st.msg = r?.error || 'Import is not available.';
+    } catch { st.msg = 'Could not read the file.'; }
+    if (current === 'menu') render('menu');
+  });
+
+  const HTML = { stats: statsHTML, skills: skillsHTML, menu: menuHTML, travel: travelHTML, bag: bag.html };
   function render(name = current) { if (name) mount(name).innerHTML = HTML[name](); }
 
   function openPanel(name) {
     if (current) closePanel();
-    st.ad = Object.fromEntries(KEYS.map(k => [k, 0])); st.sure = false; st.wipe = false;
+    st.ad = Object.fromEntries(KEYS.map(k => [k, 0])); st.sure = false; st.wipe = false; st.msg = '';
+    if (name === 'bag') bag.open();
     current = name; render(name); open[name].classList.add('on');
     game.paused = true; ui.onPause();
   }
   function closePanel() {
     if (!current) return;
+    if (current === 'bag') bag.close();
     open[current].classList.remove('on'); current = null;
     if (!game.autoPaused) game.paused = false;
     ui.onPause();
@@ -123,6 +156,7 @@ export function createPanels(game, root, ui) {
     const a = el.dataset.a, k = el.dataset.k, p = pr();
     if (e.target.tagName === 'BUTTON') e.target.blur();
     if (a === 'close') return closePanel();
+    if (current === 'bag') { if (bag.act(a, el)) { render(); ui.refreshDots(); } return; }
     if (a === 'inc') { if (left() > 0 && p.alloc[k] + st.ad[k] < STAT_MAX) st.ad[k]++; }
     else if (a === 'dec') { if (st.ad[k] > 0) st.ad[k]--; }
     else if (a === 'confirm') { const n = Object.fromEntries(KEYS.map(q => [q, p.alloc[q] + st.ad[q]])); if (p.setAlloc(n)) { st.ad = Object.fromEntries(KEYS.map(q => [q, 0])); game.refreshStats?.(); } }
@@ -136,6 +170,12 @@ export function createPanels(game, root, ui) {
     else if (a === 'dmg') ui.setSetting('dmgNumbers', el.dataset.v);
     else if (a === 'autoon') ui.setSetting('autoSkills', true);
     else if (a === 'autooff') ui.setSetting('autoSkills', false);
+    else if (a === 'gfx') game.setSetting?.('quality', el.dataset.v);
+    else if (a === 'fps') game.setSetting?.('fpsCap', +el.dataset.v);
+    else if (a === 'vol') game.setSetting?.('volume', VOL[+el.dataset.v][1]);
+    else if (a === 'asalv') game.setSetting?.('autoSalvage', el.dataset.v === '1');
+    else if (a === 'export') exportSave();
+    else if (a === 'import') file.click();
     else if (a === 'wipe') st.wipe = true;
     else if (a === 'wipeno') st.wipe = false;
     else if (a === 'wipeyes') { p.wipe(); game.refreshStats?.(); if (game.hero) game.hero.hp = Math.min(game.hero.hp, game.stats.maxHp); st.wipe = false; const z = p.zoom; game.cam?.setZoom?.(z); }
@@ -145,11 +185,12 @@ export function createPanels(game, root, ui) {
   root.addEventListener('input', e => {
     if (e.target.dataset?.a === 'zoom') game.cam?.setZoom?.(+e.target.value / 100);
   });
+  game.on('bag', () => { if (current === 'bag') render(); ui.refreshDots(); });
   game.on('progress', () => { if (current === 'stats' || current === 'skills') { const lf = left(); if (lf < 0) st.ad = Object.fromEntries(KEYS.map(k => [k, 0])); render(); } ui.refreshDots(); });
 
   return {
     toggle, open: openPanel, close: closePanel, closeAll: closePanel, isOpen: () => !!current, current: () => current,
     render,
-    dots: () => [!!pr() && pr().pointsLeft() > 0, forkPending()],
+    dots: () => [!!pr() && pr().pointsLeft() > 0, forkPending(), !!pr()?.hasNew?.(), !!pr()?.bagFull?.()],
   };
 }

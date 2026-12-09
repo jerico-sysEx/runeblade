@@ -9,9 +9,7 @@ import { loadSkeletons, createSkeletonRig, hasSkeleton } from './monsters/skelet
 
 const Q = new URLSearchParams(location.search);
 const TEST = Q.has('montest'), PASSIVE = Q.has('passive');
-const BOSS_INTERVAL = 4;      // s between boss attacks
-const BOSS_TELEGRAPH = 0.8;   // s, bosses telegraph longer
-const ORB_SPEED = 6, ORB_LIFE = 3.5, MAX_ORBS = 24;
+const ORB_LIFE = 3.5, MAX_ORBS = 24;
 const DEATH_FADE = 0.9;
 
 // Per-type look and combat shape. r = body radius, tagY = name tag height, stomp = boss circle radius, orb = ranged projectile colour.
@@ -132,7 +130,7 @@ function addMonster(type, zone, spot) {
     id: nextId++, type, name: cfg.name, level: 1, boss, obj, pos: obj.position, radius: vis.r, hp: 1, maxHp: 1, alive: true, aggro: false,
     cfg, vis, zone, spot, home: { x: 0, z: 0 }, cr: Math.min(vis.r * 0.7, 1.0),
     state: 'idle', t: 0, cd: 0, yaw: Math.random() * 6.28, moving: false, mvSpeed: 0, wx: null, wz: 0, wT: rnd(0.5, 3), wStuck: 0,
-    kx: 0, kz: 0, hitT: 0, flash: 0, deathT: 0, respT: 0, recDur: 0.6, strafe: Math.random() < 0.5 ? 1 : -1, strafeT: 0, retT: 0, lastHit: -99,
+    kx: 0, kz: 0, stopT: 0, hitT: 0, flash: 0, deathT: 0, respT: 0, recDur: 0.6, strafe: Math.random() < 0.5 ? 1 : -1, strafeT: 0, retT: 0, lastHit: -99,
     rig: null, tag: null, d2: 0, sx: 0, sy: 0, svis: false, atkYaw: 0, anim: null,
   };
   m.hit = (dmg, opts) => hitMonster(m, dmg, opts);
@@ -156,7 +154,7 @@ function spawnAt(m) {
   }
   m.pos.set(m.home.x, heightAt(m.home.x, m.home.z), m.home.z);
   m.alive = true; m.aggro = false; m.state = 'idle'; m.t = 0; m.cd = rnd(0.3, 1); m.wx = null; m.wT = rnd(0.5, 3);
-  m.kx = m.kz = 0; m.hitT = m.flash = m.deathT = 0; m.retT = 0;
+  m.kx = m.kz = 0; m.stopT = m.hitT = m.flash = m.deathT = 0; m.retT = 0;
   if (m.tag) refreshTagText(m);
 }
 
@@ -330,7 +328,7 @@ function fireOrb(m, tx, tz) {
     scene.add(group); o = { group, glow, x: 0, z: 0, dx: 0, dz: 0, life: 0, dmg: 0, src: null, on: false }; orbs.push(o);
   }
   const dx = tx - m.pos.x, dz = tz - m.pos.z, d = Math.hypot(dx, dz) || 1;
-  o.x = m.pos.x + dx / d * 0.7; o.z = m.pos.z + dz / d * 0.7; o.dx = dx / d * ORB_SPEED; o.dz = dz / d * ORB_SPEED;
+  o.x = m.pos.x + dx / d * 0.7; o.z = m.pos.z + dz / d * 0.7; o.dx = dx / d * MONSTER_RULES.orbSpeed; o.dz = dz / d * MONSTER_RULES.orbSpeed;
   o.life = ORB_LIFE; o.src = m; o.dmg = monsterAtk(m.level, m.cfg.atk); o.on = true;
   o.glow.material.color.set(m.vis.orb); o.group.visible = true;
   o.group.position.set(o.x, heightAt(o.x, o.z) + 1.0, o.z);
@@ -379,7 +377,8 @@ function startWindup(m, hero) {
   m.state = 'windup'; m.t = 0;
   const dx = hero.pos.x - m.pos.x, dz = hero.pos.z - m.pos.z;
   m.yaw = Math.atan2(dx, dz); m.atkYaw = m.yaw;
-  m.tel = m.boss ? BOSS_TELEGRAPH : MONSTER_RULES.telegraph;
+  m.tel = m.boss ? MONSTER_RULES.bossTelegraph : MONSTER_RULES.telegraph;
+  game.emit('telegraph', { boss: m.boss, monster: m });
   const rig = m.rig;
   if (rig.marker) {
     const mk = m.vis.stomp ? rig.marker.circle : rig.marker.sector;
@@ -415,7 +414,7 @@ function simulate(m, dt, hero, heroOk) {
   const sp = m.cfg.speed, hx = heroOk ? hero.pos.x : 0, hz = heroOk ? hero.pos.z : 0;
   const dx = hx - m.pos.x, dz = hz - m.pos.z, d = Math.hypot(dx, dz);
   const hmx = m.pos.x - m.home.x, hmz = m.pos.z - m.home.z, dHome = Math.hypot(hmx, hmz);
-  const interval = (m.boss ? BOSS_INTERVAL : MONSTER_RULES.attackInterval) * (m.vis.ranged ? 1.4 : 1);
+  const interval = (m.boss ? MONSTER_RULES.bossInterval : MONSTER_RULES.attackInterval) * (m.vis.ranged ? 1.4 : 1);
 
   switch (m.state) {
     case 'idle': {
@@ -477,7 +476,7 @@ function simulate(m, dt, hero, heroOk) {
     }
     case 'return': {
       m.retT += dt;
-      m.hp = Math.min(m.maxHp, m.hp + m.maxHp * 0.3 * dt);
+      m.hp = Math.min(m.maxHp, m.hp + m.maxHp * MONSTER_RULES.returnRegen * dt);
       const left = moveToward(m, m.home.x, m.home.z, sp * 1.6, dt);
       if (left < 0.7 || m.retT > 10) {
         if (m.retT > 10) m.pos.set(m.home.x, m.pos.y, m.home.z);
@@ -517,7 +516,7 @@ export function update(dt, t) {
     m.respT -= dt;
     if (m.boss) game.bossTimers[m.type] = Math.max(0, m.respT);
     if (m.respT <= 0 && !m.rig) {
-      if (!m.boss && heroOk && Math.hypot(hero.pos.x - m.home.x, hero.pos.z - m.home.z) < 6) { m.respT = 2; continue; }
+      if (!m.boss && heroOk && Math.hypot(hero.pos.x - m.home.x, hero.pos.z - m.home.z) < MONSTER_RULES.respawnGuard) { m.respT = 2; continue; }
       spawnAt(m);
       if (m.boss) { game.bossTimers[m.type] = 0; game.emit('bossSpawn', { type: m.type }); }
     }
@@ -528,7 +527,8 @@ export function update(dt, t) {
   let bossFight = false;
   for (const m of active) {
     if (m.state === 'dead') { updateDeath(m, dt); continue; }
-    simulate(m, dt, hero, heroOk);
+    if (m.stopT > 0) m.stopT -= dt; // hit-stop: movement, AI timers and animation pause
+    else simulate(m, dt, hero, heroOk);
     if (m.boss && m.aggro && heroOk && m.state !== 'return') bossFight = true;
   }
   game.inBossFight = bossFight;
@@ -552,7 +552,7 @@ export function update(dt, t) {
 
   for (const m of active) {
     m.pos.y = heightAt(m.pos.x, m.pos.z);
-    animate(m, dt, t, hero, heroOk);
+    animate(m, m.stopT > 0 ? 0 : dt, t, hero, heroOk);
   }
   updateOrbs(dt, t, hero, heroOk);
   updateTags();

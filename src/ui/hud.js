@@ -25,7 +25,7 @@ export function createHud(game) {
   el.className = 'hud';
   let h = `<div class="lvl"><b>1</b>LV</div><div class="bars"><div class="bar hp"><i></i><span>-</span></div><div class="pips">${'<div class="pip"></div>'.repeat(MAX_RUNES)}</div><div class="bar xp"><i></i></div></div>`;
   h += '<div class="buffs">' + BUFFS.map(b => `<div class="bf" data-b="${b[0]}" style="--bc:${b[2]}">${ico(b[1], 22)}<u></u><em></em></div>`).join('') + '</div>';
-  h += `<div class="top-btns"><button class="btn" data-a="stats">Stats<span class="dot"></span></button><button class="btn" data-a="skills">Skills<span class="dot"></span></button><button class="btn" data-a="menu" aria-label="menu" style="min-width:48px;padding:0 10px">${ico('menu', 22)}</button></div>`;
+  h += `<div class="top-btns"><button class="btn" data-a="bag">Bag<span class="dot"></span></button><button class="btn" data-a="stats">Stats<span class="dot"></span></button><button class="btn" data-a="skills">Skills<span class="dot"></span></button><button class="btn" data-a="menu" aria-label="menu" style="min-width:48px;padding:0 10px">${ico('menu', 22)}</button></div>`;
   h += '<button class="btn travel" data-a="travel">Travel</button>';
   h += '<button class="autob" data-a="auto" aria-label="auto skills">AUTO</button>';
   h += '<div class="zoom"><button class="btn" data-a="mmin" aria-label="map zoom in">+</button><button class="btn" data-a="mmout" aria-label="map zoom out">&minus;</button></div>';
@@ -47,13 +47,13 @@ export function createHud(game) {
     const b = el.querySelector(`.ab[data-id="${a[0]}"]`);
     return { id: a[0], b, pg: b.querySelector('.pg'), cdn: b.querySelector('.cdn') };
   });
-  const dotStats = $('[data-a=stats] .dot'), dotSkills = $('[data-a=skills] .dot');
+  const dotStats = $('[data-a=stats] .dot'), dotSkills = $('[data-a=skills] .dot'), dotBag = $('[data-a=bag] .dot');
   const areaName = $('.mm-name'), autoB = $('.autob'), travelB = $('.travel'), atkB = $('.ab.atk');
   const secs = s => (s >= 10 ? Math.ceil(s) : Math.ceil(s * 10) / 10) + 's';
 
   return {
     el,
-    setDots(stats, skills) { setCls(dotStats, 'on', !!stats); setCls(dotSkills, 'on', !!skills); },
+    setDots(stats, skills, bagNew, bagFull) { setCls(dotStats, 'on', !!stats); setCls(dotSkills, 'on', !!skills); setCls(dotBag, 'on', !!(bagNew || bagFull)); setCls(dotBag, 'full', !!bagFull); },
     setAuto(on) { setCls(autoB, 'on', !!on); },
     setTravel(on) { setCls(travelB, 'on', !!on); },
     setLocked(on) { setCls(atkB, 'locked', !!on); },

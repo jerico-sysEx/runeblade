@@ -84,6 +84,7 @@ export function createInput(game, root, hudEl, ui, ctl) {
     if (c === 'KeyM') { ctl.toggle('menu'); e.preventDefault(); return; }
     if (c === 'KeyC') { ctl.toggle('stats'); e.preventDefault(); return; }
     if (c === 'KeyV') { ctl.toggle('skills'); e.preventDefault(); return; }
+    if (c === 'KeyB') { ctl.toggle('bag'); e.preventDefault(); return; }
     if (game.paused) return;
     if (MOVE_KEYS[c]) { keys.add(c); e.preventDefault(); apply(); }
     else if (c === 'KeyJ' || c === 'Space') { keyAttack = true; e.preventDefault(); apply(); }

@@ -1,7 +1,7 @@
 // Combat: auto-attack, crits, passives, the 4 skills, upgrade effects, damage numbers, hero damage and death.
 // All numbers live in src/combat/rules.js (pure, tested in node) and src/config.js.
 import * as THREE from 'three';
-import { HERO, SKILLS } from './config.js';
+import { HERO, SKILLS, COMBAT_RULES as CR, UPGRADE_VALUES as UV } from './config.js';
 import { rollHit } from './stats.js';
 import { showHit, showCrit } from './fx/crit.js';
 import { toScreen } from './fx/project.js';
@@ -11,7 +11,7 @@ import * as R from './combat/rules.js';
 const RUNE = '#ff4a3a';
 const BASE_GLOW = 0.25; // hero.js default blade glow
 const AUTO_FACE_RANGE = 4;
-const RESPAWN_DELAY_MS = 3000;
+const TRAIL_N = 16; // weapon trail: ribbon samples
 const _v = new THREE.Vector3();
 
 // main.js calls the module's exported update/render; init() fills in the real functions.
@@ -31,6 +31,7 @@ export async function init(game) {
     cooldowns: st.cooldowns, cooldownMax: st.cooldownMax, buffs: st.buffs, bloodrush: st.bloodrush,
     get blinkCharges() { return st.blinkCharges; }, set blinkCharges(v) { st.blinkCharges = v; },
     lockMove: 0,
+    faceLockT: 0, // hero.js: facing does not turn from move input while > 0 (swing start to hit frame)
     statMods: () => R.statMods(st, ups),
     canUse: (skill) => !!game.hero?.alive && busyT <= 0 && R.canUse(st, skill, ups),
   };
@@ -100,6 +101,39 @@ export async function init(game) {
   const ghosts = [];
   for (let i = 0; i < 8; i++) { const s = glowSprite(0xff4a3a, 1.6); s.visible = false; fxRoot.add(s); ghosts.push({ s, life: 0 }); }
 
+  // weapon trail: one pooled ribbon (TRAIL_N samples of blade tip + blade base, newest first), no allocation per frame
+  const trail = (() => {
+    const pos = new Float32Array(TRAIL_N * 6), col = new Float32Array(TRAIL_N * 8), age = new Float32Array(TRAIL_N).fill(99), idx = [];
+    for (let i = 0; i < TRAIL_N - 1; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    const geo = new THREE.BufferGeometry(), pa = new THREE.BufferAttribute(pos, 3), ca = new THREE.BufferAttribute(col, 4);
+    pa.setUsage(THREE.DynamicDrawUsage); ca.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', pa); geo.setAttribute('color', ca); geo.setIndex(idx);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+    mesh.frustumCulled = false; mesh.visible = false; mesh.renderOrder = 3; fxRoot.add(mesh);
+    return { pos, col, age, pa, ca, geo, mesh, tip: new THREE.Vector3(), base: new THREE.Vector3(), segs: 0, was: false };
+  })();
+  function trailStep(dt, sampling) {
+    const T = trail, h = hero();
+    for (let i = 0; i < TRAIL_N; i++) T.age[i] += dt;
+    if (sampling && h.bladeTip && h.bladeBase) {
+      if (!T.was) T.age.fill(99);
+      T.pos.copyWithin(6, 0, (TRAIL_N - 1) * 6); T.age.copyWithin(1, 0, TRAIL_N - 1);
+      h.bladeTip(T.tip); h.bladeBase(T.base);
+      T.pos[0] = T.tip.x; T.pos[1] = T.tip.y; T.pos[2] = T.tip.z; T.pos[3] = T.base.x; T.pos[4] = T.base.y; T.pos[5] = T.base.z; T.age[0] = 0;
+    }
+    T.was = sampling;
+    const forge = st.buffs.runeforge > 0, g = forge ? 0.62 : 0.29, b = forge ? 0.45 : 0.23, amax = forge ? 1 : 0.7;
+    let live = 0;
+    for (let i = 0; i < TRAIL_N; i++) {
+      const k = 1 - T.age[i] / CR.trailFade, a = k > 0 ? k * amax : 0, o = i * 8;
+      if (k > 0) live++;
+      T.col[o] = T.col[o + 4] = 1; T.col[o + 1] = T.col[o + 5] = g; T.col[o + 2] = T.col[o + 6] = b;
+      T.col[o + 3] = a; T.col[o + 7] = a * 0.3;
+    }
+    T.segs = Math.max(0, live - 1); T.mesh.visible = T.segs > 0;
+    if (T.segs > 0) { T.geo.setDrawRange(0, T.segs * 6); T.pa.needsUpdate = true; T.ca.needsUpdate = true; }
+  }
+
   const timed = []; // one-shot fades { t, dur, fn(k) }
   const fade = (dur, fn) => timed.push({ t: 0, dur, fn });
 
@@ -111,15 +145,17 @@ export async function init(game) {
   }
 
   // ---------------------------------------------------------------- helpers
-  let busyT = 0, swingT = 0, nextSlash = false, dashT = 0, invulnT = 0, hitStopT = 0, shake = 0, dead = false, glowOn = false;
+  let busyT = 0, swingT = 0, nextSlash = false, dashT = 0, invulnT = 0, trailT = 0, respawnT = 0, shake = 0, dead = false, glowOn = false;
   let queued = null, queuedT = 0; // one skill tap buffered while busy, so quick taps are not lost
   const pending = []; // delayed actions { t, fn }
   const later = (t, fn) => pending.push({ t, fn });
   const dash = { from: new THREE.Vector3(), to: new THREE.Vector3(), dur: 0.15 };
   const burning = []; // { x, z, t, tick, dmg, mesh }
-  let lastKey = '';
+  const lastMods = { atkPct: NaN, aps: NaN, critChance: NaN, critDmg: NaN };
+  game.fxCount = 0;
   const hero = () => game.hero;
-  const live = () => game.monsters.filter(m => m.alive);
+  const liveBuf = [], frontBuf = []; // reused: live() and inFront() results are valid until the next call
+  const live = () => { liveBuf.length = 0; for (const m of game.monsters) if (m.alive) liveBuf.push(m); return liveBuf; };
   const heroXZ = () => ({ x: hero().pos.x, z: hero().pos.z });
   const dist = (m) => Math.hypot(m.pos.x - hero().pos.x, m.pos.z - hero().pos.z);
   const refresh = () => game.refreshStats?.();
@@ -130,7 +166,16 @@ export async function init(game) {
     if (best) hero().facing = R.facingTo(best.pos.x - hero().pos.x, best.pos.z - hero().pos.z);
     return best;
   }
-  const inFront = (range, arcDeg) => live().filter(m => R.inArc(hero().pos.x, hero().pos.z, hero().facing, arcDeg, range, { x: m.pos.x, z: m.pos.z, r: m.radius || 0 }));
+  const _arcM = { x: 0, z: 0, r: 0 };
+  function inFront(range, arcDeg) {
+    frontBuf.length = 0;
+    for (const m of game.monsters) {
+      if (!m.alive) continue;
+      _arcM.x = m.pos.x; _arcM.z = m.pos.z; _arcM.r = m.radius || 0;
+      if (R.inArc(hero().pos.x, hero().pos.z, hero().facing, arcDeg, range, _arcM)) frontBuf.push(m);
+    }
+    return frontBuf;
+  }
 
   function number(m, dmg, crit, slot = 0) {
     if (!game.layer || !game.camera) return;
@@ -145,16 +190,26 @@ export async function init(game) {
   function deal(m, dmg, crit, source, slot = 0) {
     if (!m.alive) return;
     m._cbSource = source;
+    const before = Math.max(0, m.hp ?? dmg);
     m.hit?.(dmg, { crit, source });
+    if (game.stats.lifesteal > 0 && source !== 'glyph') healHp(Math.min(dmg, before) * game.stats.lifesteal / 100); // gear lifesteal, not on burn ticks
     game.emit('hit', { monster: m, dmg, crit });
     number(m, dmg, crit, slot);
+    if (crit && (source === 'attack' || source === 'rupture')) { // hit-stop: hero animation and the struck monster freeze for a moment
+      if (m.alive) m.stopT = m.boss ? CR.hitStopBoss : CR.hitStop;
+      hero().hitStop?.(CR.hitStop);
+      if (source === 'attack') shake = Math.max(shake, CR.critShake);
+    }
     burstSparks(m.pos.x, m.pos.y + (m.radius || 0.5), m.pos.z, crit ? 10 : 4, crit ? 0xffd070 : 0xff6a3a, crit ? 4.5 : 3, crit ? 0.4 : 0.28);
   }
 
-  function heal(pct) {
-    const h = hero(); if (!h || !h.alive) return;
-    h.hp = Math.min(game.stats.maxHp, h.hp + Math.round(game.stats.maxHp * pct / 100));
+  // All hero heals go through healHp: gear heal power adds its percent.
+  function healHp(amount) {
+    const h = hero(); if (!h || !h.alive || amount <= 0) return;
+    h.hp = Math.min(game.stats.maxHp, h.hp + amount * (1 + (game.stats.healPower || 0) / 100));
   }
+  function heal(pct) { healHp(Math.round(game.stats.maxHp * pct / 100)); }
+  const magicF = () => 1 + (game.stats.magic || 0) / 100; // gear Magic power: Rune skill damage (Rupture, Cleaving, Burning Glyph, Rune Trail)
   // A hero crit: passives
   function critPassives() {
     const r = R.onCrit(st, ups);
@@ -170,6 +225,8 @@ export async function init(game) {
     h.attackTimeScale?.(aps);
     h.play?.(nextSlash ? 'attack2' : 'attack', { once: true }); nextSlash = !nextSlash;
     combat.lockMove = Math.max(combat.lockMove, 0.15);
+    combat.faceLockT = R.SWING_HIT_AT * period; trailT = period * 0.75;
+    game.emit('swing', {});
     later(R.SWING_HIT_AT * period, swingHit);
   }
 
@@ -177,9 +234,7 @@ export async function init(game) {
     if (!hero()?.alive) return;
     const targets = inFront(HERO.attackRange, HERO.attackArcDeg);
     showArc(slash, hero().facing, 0, 0xff6a3a, HERO.attackRange);
-    let anyCrit = false;
-    targets.forEach((m, i) => { if (normalHit(m, i === 0)) anyCrit = true; });
-    if (anyCrit) hitStopT = 0.06;
+    targets.forEach((m, i) => normalHit(m, i === 0));
     if (st.buffs.runeforge > 0) { /* glow stays on */ }
   }
 
@@ -196,14 +251,14 @@ export async function init(game) {
     if (st.buffs.runeforge > 0) { // echo strike at 50% (75% twinEcho)
       later(0.1, () => {
         if (!m.alive) return;
-        const e = rollHit(game.stats, Math.random, { mult: R.echoPct(ups) * R.normalMult(st), extraCritChance: ups.has('sparkEcho') ? 25 : 0 });
+        const e = rollHit(game.stats, Math.random, { mult: R.echoPct(ups) * R.normalMult(st), extraCritChance: ups.has('sparkEcho') ? UV.sparkEchoCrit : 0 });
         deal(m, e.dmg, e.crit, 'echo', 1);
       });
     }
     if (R.phantomDue(st, ups)) {
       later(0.18, () => {
         if (!m.alive) return;
-        const p = rollHit(game.stats, Math.random, { mult: 1.5 });
+        const p = rollHit(game.stats, Math.random, { mult: UV.phantomMult });
         deal(m, p.dmg, p.crit, 'phantom', 2);
         burstSparks(m.pos.x, m.pos.y + 1, m.pos.z, 8, 0xffe0a0, 5, 0.35);
       });
@@ -230,22 +285,23 @@ export async function init(game) {
   function rupture(runes) {
     const h = hero(); autoFace();
     h.play?.('spin', { once: true });
-    busyT = 0.55; combat.lockMove = 0.6; swingT = Math.max(swingT, 0.6);
-    const mult = R.ruptureMult(runes, ups);
+    busyT = 0.55; combat.lockMove = 0.6; swingT = Math.max(swingT, 0.6); trailT = 0.55;
+    const mult = R.ruptureMult(runes, ups) * magicF();
     if (ups.has('gravityRupture')) {
       const f = R.facingDir(h.facing); let i = 0;
       for (const m of live()) {
         if (dist(m) > 6) continue;
         const off = (i++ - 1) * 0.7, side = { x: -f.z, z: f.x }, d = 1.4 + (m.radius || 0.5);
         const nx = h.pos.x + f.x * d + side.x * off, nz = h.pos.z + f.z * d + side.z * off;
-        m.pos.x = nx; m.pos.z = nz; if (m.obj && m.obj.position !== m.pos) { m.obj.position.x = nx; m.obj.position.z = nz; }
+        if (!m.boss && game.world?.blocked?.(nx, nz, m.radius || 0.5)) continue; // not into a wall or tree: stays where it is
+        m.pos.x = nx; m.pos.z = nz; m.pos.y = game.world?.heightAt?.(nx, nz) ?? m.pos.y; if (m.obj && m.obj.position !== m.pos) { m.obj.position.x = nx; m.obj.position.z = nz; }
       }
     }
     later(0.3, () => {
       if (!h.alive) return;
       const front = inFront(SKILLS.rupture.range, SKILLS.rupture.arcDeg);
       const forced = st.nextCrit, killing = forced && ups.has('killingStep') ? R.BLINK_KILLING_MULT : 1; st.nextCrit = false;
-      let base = 0;
+      let base = 0, hits = front.length;
       front.forEach((m) => {
         const r = rollHit(game.stats, Math.random, { mult: mult * killing, forceCrit: true });
         base = Math.max(base, r.dmg); deal(m, r.dmg, true, 'rupture');
@@ -253,9 +309,10 @@ export async function init(game) {
       if (ups.has('cleavingRupture')) {
         for (const m of live()) {
           if (front.includes(m) || dist(m) > 4.5 + (m.radius || 0)) continue;
-          const r = rollHit(game.stats, Math.random, { mult: mult * 0.5 * killing, forceCrit: true }); deal(m, r.dmg, true, 'rupture');
+          const r = rollHit(game.stats, Math.random, { mult: mult * 0.5 * killing, forceCrit: true }); deal(m, r.dmg, true, 'rupture'); hits++;
         }
       }
+      if (!hits) { R.refundRupture(st, runes, forced); refresh(); } // no target: Runes and forced crit back, 1 s cooldown
       if (front.length) { critPassives(); refresh(); }
       // effects: glyph burst, arc, camera shake
       const f = R.facingDir(h.facing), cx = h.pos.x + f.x * 1.6, cz = h.pos.z + f.z * 1.6;
@@ -263,10 +320,10 @@ export async function init(game) {
       fade(0.7, (k) => { placeFlat(burst, cx, cz, 0.1); burst.scale.setScalar(2.5 + 4 * k); burst.rotation.z = k * 2.4; burst.material.opacity = 0.9 * (1 - k); if (k >= 1) burst.visible = false; });
       showArc(ruptArc, h.facing, 0, 0xffb040, SKILLS.rupture.range);
       burstSparks(cx, h.pos.y + 0.6, cz, 24, 0xffc060, 6, 0.4);
-      shake = 0.22; hitStopT = 0.06;
+      shake = CR.ruptureShake;
       if (ups.has('burningGlyph')) {
         const free = glyphs.find(g => !g.visible || g.userData.t <= 0) || glyphs[0];
-        const base1 = Math.round((game.stats.atk * mult * game.stats.critDmg / 100) * 0.2);
+        const base1 = Math.round((game.stats.atk * mult * game.stats.critDmg / 100) * UV.glyphPct);
         free.userData = { x: cx, z: cz, t: 3, tick: 1, dmg: base1 }; free.visible = true; free.scale.setScalar(3.4); placeFlat(free, cx, cz, 0.09);
         if (!burning.includes(free)) burning.push(free);
       }
@@ -298,7 +355,7 @@ export async function init(game) {
       for (const m of live()) {
         const px = m.pos.x - dash.from.x, pz = m.pos.z - dash.from.z, t = Math.max(0, Math.min(d, px * dx + pz * dz));
         if (Math.hypot(px - dx * t, pz - dz * t) <= 1.0 + (m.radius || 0.5)) {
-          const r = rollHit(game.stats, Math.random, { mult: 0.4 }); deal(m, r.dmg, r.crit, 'trail');
+          const r = rollHit(game.stats, Math.random, { mult: UV.runeTrailPct * magicF() }); deal(m, r.dmg, r.crit, 'trail');
         }
       }
     }
@@ -310,16 +367,15 @@ export async function init(game) {
     const h = hero(); if (!h || !h.alive || dead || h.invulnerable || invulnT > 0) return;
     const r = R.hurt(st, e?.dmg ?? 0, game.stats);
     h.hp -= r.hpLoss; calmT = 0;
+    if (r.hpLoss > 0) game.emit('heroHurt', { dmg: r.hpLoss });
     if (r.hpLoss > 0 && busyT <= 0 && dashT <= 0) h.play?.('hit', { once: true });
     if (h.hp <= 0) {
       h.hp = 0; dead = true; h.alive = false;
       R.clearBuffs(st); refresh(); applyGlow();
+      respawnT = CR.respawnDelay; pending.length = 0; queued = null; combat.faceLockT = 0; trailT = 0; // no delayed hits after death
       h.play?.('death', { once: true });
       game.input.attackLocked = false;
       game.emit('heroDeath', {});
-      setTimeout(() => {
-        h.respawn?.(); h.alive = true; h.invulnerable = false; h.hp = game.stats.maxHp; dead = false; invulnT = 0; busyT = 0; dashT = 0; swingT = 0;
-      }, RESPAWN_DELAY_MS);
     }
   });
 
@@ -344,6 +400,10 @@ export async function init(game) {
     const h = hero(); if (!h) return;
     game.standInUpdate?.(dt);
     if (combat.lockMove > 0) combat.lockMove = Math.max(0, combat.lockMove - dt);
+    if (combat.faceLockT > 0) combat.faceLockT = Math.max(0, combat.faceLockT - dt);
+    if (respawnT > 0 && (respawnT -= dt) <= 0) { // game time, so it waits while paused
+      respawnT = 0; h.respawn?.(); h.alive = true; h.invulnerable = false; h.hp = game.stats.maxHp; dead = false; invulnT = 0; busyT = 0; dashT = 0; swingT = 0;
+    }
     if (R.tick(st, dt, ups)) refresh();
     applyGlow();
 
@@ -353,11 +413,8 @@ export async function init(game) {
     if (busyT > 0) busyT -= dt;
     if (swingT > 0) swingT -= dt;
     calmT += dt;
-    if (calmT > 5 && h.alive && h.hp < game.stats.maxHp) h.hp = Math.min(game.stats.maxHp, h.hp + game.stats.maxHp * 0.04 * dt);
+    if (calmT > CR.regenDelay && h.alive && h.hp < game.stats.maxHp) healHp(game.stats.maxHp * CR.regenPct * dt);
     if (invulnT > 0) { invulnT -= dt; if (invulnT <= 0) { invulnT = 0; if (h.alive) h.invulnerable = false; } }
-
-    // hit-stop: slow the hero animation only
-    if (hitStopT > 0) { hitStopT -= dt; if (hitStopT <= 0) h.attackTimeScale?.(game.stats.aps); else h.attackTimeScale?.(game.stats.aps * 0.1); }
 
     // Blink dash
     if (dashT > 0) {
@@ -374,7 +431,7 @@ export async function init(game) {
       if (queued) { queuedT -= dt; if (queuedT <= 0) queued = null; else if (busyT <= 0 && dashT <= 0) { const s = queued; queued = null; useSkill(s); } }
       if (game.settings?.autoSkills && busyT <= 0 && dashT <= 0) {
         let any = false, boss = false;
-        for (const m of live()) if (dist(m) <= 5) { any = true; if (m.boss) boss = true; }
+        for (const m of live()) if (dist(m) <= CR.autoSkillRadius) { any = true; if (m.boss) boss = true; }
         const a = R.autoSkill(st, ups, { any, boss }); if (a) useSkill(a);
       }
       if ((game.input.attackHeld || game.input.attackLocked || test.holdAttack) && swingT <= 0 && busyT <= 0 && dashT <= 0) startSwing();
@@ -399,24 +456,29 @@ export async function init(game) {
 
     // one-shot fades, sparks, ghosts
     for (let i = timed.length - 1; i >= 0; i--) { const f = timed[i]; f.t += dt; const k = Math.min(1, f.t / f.dur); f.fn(k); if (k >= 1) timed.splice(i, 1); }
+    let sparkN = 0;
     for (const p of sparks) {
       if (!p.s.visible) continue;
       p.life -= dt; if (p.life <= 0) { p.s.visible = false; continue; }
+      sparkN++;
       p.vy -= 9 * dt; p.s.position.x += p.vx * dt; p.s.position.y += p.vy * dt; p.s.position.z += p.vz * dt;
       p.s.scale.setScalar(p.size * (p.life / p.max)); p.s.material.opacity = p.life / p.max;
     }
     for (const g of ghosts) { if (!g.s.visible) continue; g.life -= dt; if (g.life <= 0) { g.s.visible = false; continue; } g.s.material.opacity = Math.min(1, g.life * 2) * 0.8; }
 
     // keep stats in step with buff changes (guards against any missed refresh)
-    const key = JSON.stringify(R.statMods(st, ups));
-    if (key !== lastKey) { lastKey = key; refresh(); }
+    const sm = R.statMods(st, ups);
+    if (sm.atkPct !== lastMods.atkPct || sm.aps !== lastMods.aps || sm.critChance !== lastMods.critChance || sm.critDmg !== lastMods.critDmg) { Object.assign(lastMods, sm); refresh(); }
+    if (trailT > 0) trailT -= dt;
+    trailStep(dt, trailT > 0 && h.alive);
+    game.fxCount = trail.segs + sparkN;
   }
 
   // camera shake: render() runs after the camera update, before the draw
   function render(dt) {
     if (shake > 0 && game.camera) {
       game.camera.position.x += (Math.random() - 0.5) * shake; game.camera.position.y += (Math.random() - 0.5) * shake * 0.6;
-      shake = Math.max(0, shake - dt * 0.9);
+      shake = Math.max(0, shake - dt * CR.shakeDecay);
     }
   }
 

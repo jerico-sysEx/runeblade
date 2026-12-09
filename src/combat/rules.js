@@ -1,6 +1,6 @@
 // Pure combat rules (no DOM, no three.js) so node can test them. combat.js uses these for all the numbers.
 // `ups` is the Set of chosen upgrade ids (game.progress.upgrades()).
-import { PASSIVES, SKILLS } from '../config.js';
+import { PASSIVES, SKILLS, UPGRADE_VALUES as UV, COMBAT_RULES } from '../config.js';
 import { damageTaken, runeforgeEcho } from '../stats.js';
 
 export const SKILL_IDS = ['runeforge', 'frenzy', 'rupture', 'blink'];
@@ -26,24 +26,24 @@ export function makeState() {
 // ---- numbers that upgrades change ----
 export const cdMax = (skill, ups) => {
   const base = SKILLS[skill].cd;
-  if (skill === 'frenzy') return base - (ups.has('swiftSigil') ? 6 : 0);
-  if (skill === 'rupture') return base - (ups.has('quickRupture') ? 2 : 0);
-  if (skill === 'blink') return base - (ups.has('quickStep') ? 1 : 0);
+  if (skill === 'frenzy') return base - (ups.has('swiftSigil') ? UV.swiftSigilSec : 0);
+  if (skill === 'rupture') return base - (ups.has('quickRupture') ? UV.quickRuptureSec : 0);
+  if (skill === 'blink') return base - (ups.has('quickStep') ? UV.quickStepSec : 0);
   return base;
 };
 export const duration = (skill, ups) => {
-  if (skill === 'runeforge') return SKILLS.runeforge.duration + (ups.has('longForge') ? 4 : 0);
-  if (skill === 'frenzy') return SKILLS.frenzy.duration + (ups.has('wideSigil') ? 3 : 0);
+  if (skill === 'runeforge') return SKILLS.runeforge.duration + (ups.has('longForge') ? UV.longForgeSec : 0);
+  if (skill === 'frenzy') return SKILLS.frenzy.duration + (ups.has('wideSigil') ? UV.wideSigilSec : 0);
   return 0;
 };
-export const blinkInvuln = (ups) => SKILLS.blink.invuln + (ups.has('longShadow') ? 0.3 : 0);
-export const maxCharges = (ups) => (ups.has('twinStep') ? 2 : 1);
-export const frenzyCritDmg = (ups) => (ups.has('crimsonPeak') ? 80 : SKILLS.frenzy.critDmg);
-export const ruptureMult = (runes, ups) => 1 + (ups.has('deepRunes') ? 0.8 : SKILLS.rupture.perRune) * runes;
+export const blinkInvuln = (ups) => SKILLS.blink.invuln + (ups.has('longShadow') ? UV.longShadowSec : 0);
+export const maxCharges = (ups) => (ups.has('twinStep') ? UV.twinStepCharges : 1);
+export const frenzyCritDmg = (ups) => (ups.has('crimsonPeak') ? UV.crimsonPeakCritDmg : SKILLS.frenzy.critDmg);
+export const ruptureMult = (runes, ups) => 1 + (ups.has('deepRunes') ? UV.deepRunesPerRune : SKILLS.rupture.perRune) * runes;
 export const echoPct = (ups) => runeforgeEcho(ups);
 export const FORGE_ATK = 1 + SKILLS.runeforge.atkBonus; // x1.4 on normal attacks while Runeforge runs
 export const normalMult = (st) => (st.buffs.runeforge > 0 ? FORGE_ATK : 1);
-export const BLINK_KILLING_MULT = 1.5;
+export const BLINK_KILLING_MULT = UV.killingStepMult;
 
 export function refreshLimits(st, ups) {
   for (const k of SKILL_IDS) { st.cooldownMax[k] = cdMax(k, ups); if (st.cooldowns[k] > st.cooldownMax[k]) st.cooldowns[k] = st.cooldownMax[k]; }
@@ -91,8 +91,8 @@ export function cast(st, skill, ups, maxHp) {
     st.cooldowns.runeforge = cdMax('runeforge', ups);
   } else if (skill === 'frenzy') {
     runesSpent = SKILLS.frenzy.runes; st.runes -= runesSpent;
-    st.buffs.frenzy = duration('frenzy', ups); st.echoSigilLeft = ups.has('echoSigil') ? 3 : 0;
-    if (ups.has('wardSigil')) { shield = Math.round(maxHp * 0.10); st.buffs.shield = shield; st.shieldTime = 4; }
+    st.buffs.frenzy = duration('frenzy', ups); st.echoSigilLeft = ups.has('echoSigil') ? UV.echoSigilCrits : 0;
+    if (ups.has('wardSigil')) { shield = Math.round(maxHp * UV.wardPct); st.buffs.shield = shield; st.shieldTime = UV.wardSec; }
     st.cooldowns.frenzy = cdMax('frenzy', ups);
   } else if (skill === 'rupture') {
     runesSpent = st.runes; st.runes = 0; // all Runes
@@ -101,14 +101,14 @@ export function cast(st, skill, ups, maxHp) {
     st.blinkCharges--;
     if (st.cooldowns.blink <= 0) st.cooldowns.blink = cdMax('blink', ups);
     st.nextCrit = true;
-    if (ups.has('tailwind')) st.buffs.tailwind = 3;
+    if (ups.has('tailwind')) st.buffs.tailwind = UV.tailwindSec;
   }
   return { ok: true, runesSpent, shield };
 }
 
 // Time passes. Returns true when stats mods changed (a buff or stack ended).
 export function tick(st, dt, ups) {
-  const before = JSON.stringify([st.bloodrush.stacks, st.buffs.frenzy > 0]);
+  const stacks0 = st.bloodrush.stacks, frenzy0 = st.buffs.frenzy > 0;
   for (const k of ['runeforge', 'frenzy', 'rupture']) st.cooldowns[k] = Math.max(0, st.cooldowns[k] - dt);
   if (st.blinkCharges < maxCharges(ups)) {
     st.cooldowns.blink = Math.max(0, st.cooldowns.blink - dt);
@@ -120,7 +120,15 @@ export function tick(st, dt, ups) {
     st.bloodrush.timeLeft -= dt;
     if (st.bloodrush.timeLeft <= 0) { st.bloodrush.stacks = 0; st.bloodrush.timeLeft = 0; }
   }
-  return before !== JSON.stringify([st.bloodrush.stacks, st.buffs.frenzy > 0]);
+  return stacks0 !== st.bloodrush.stacks || frenzy0 !== (st.buffs.frenzy > 0);
+}
+
+// Rune Rupture found no target at its delayed hit: give back the Runes and the forced crit, short cooldown.
+export function refundRupture(st, runesSpent, hadNextCrit) {
+  st.runes = Math.min(MAX_RUNES, st.runes + runesSpent);
+  if (hadNextCrit) st.nextCrit = true;
+  st.cooldowns.rupture = Math.min(st.cooldowns.rupture, COMBAT_RULES.ruptureRefundCd);
+  return st;
 }
 
 // ---- passives ----
@@ -134,7 +142,7 @@ export function onCrit(st, ups) {
   const before = st.runes;
   st.runes = Math.min(MAX_RUNES, st.runes + gain);
   let healPct = PASSIVES.crimsonEdge.healPctOnCrit;
-  if (st.buffs.frenzy > 0 && ups.has('hungrySigil')) healPct += 1;
+  if (st.buffs.frenzy > 0 && ups.has('hungrySigil')) healPct += UV.hungrySigilHeal;
   return { runesGained: st.runes - before, healPct };
 }
 
@@ -150,14 +158,14 @@ export function onFirstHit(st) {
 export function phantomDue(st, ups) {
   if (!ups.has('phantomBlade') || st.buffs.runeforge <= 0) return false;
   st.forgeHits++;
-  return st.forgeHits % 5 === 0;
+  return st.forgeHits % UV.phantomEvery === 0;
 }
 
 // A kill. source = the last source that hit the monster ('rupture' | 'attack' | ...). Returns { runesGained, runeforgeReset }.
 export function onKill(st, ups, source) {
   let runesGained = 0, runeforgeReset = false;
   if (source === 'rupture') {
-    if (ups.has('runeRefund')) { const b = st.runes; st.runes = Math.min(MAX_RUNES, st.runes + 2); runesGained = st.runes - b; }
+    if (ups.has('runeRefund')) { const b = st.runes; st.runes = Math.min(MAX_RUNES, st.runes + UV.runeRefundRunes); runesGained = st.runes - b; }
     if (ups.has('overforge')) { st.cooldowns.runeforge = 0; runeforgeReset = true; }
   }
   return { runesGained, runeforgeReset };

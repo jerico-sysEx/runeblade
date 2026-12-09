@@ -14,6 +14,18 @@ export const P = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>',
   shield: '<path d="M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z" fill="currentColor"/>',
   wind: '<path d="M3 8h11a3 3 0 1 0-3-3M3 13h16a3 3 0 1 1-3 3M3 18h8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+  // equipment slots (Batch B) + bag, lock, Rune Shard
+  weapon: '<path d="M20 4L9 15M15 4h5v5M6 14l4 4M4 20l3.5-3.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>',
+  helmet: '<path d="M4 15a8 8 0 0 1 16 0v5h-6v-5h-4v5H4z" fill="currentColor"/>',
+  chest: '<path d="M8 3l4 3 4-3 5 4-3 4v10H6V11L3 7z" fill="currentColor"/>',
+  gloves: '<path d="M7 21v-7L4.5 10a1.5 1.5 0 0 1 2.5-1.6L9 11V5a1.5 1.5 0 0 1 3 0v5V3.5a1.5 1.5 0 0 1 3 0V10V5.5a1.5 1.5 0 0 1 3 0V16l-2 5z" fill="currentColor"/>',
+  boots: '<path d="M7 3h6v10l6 3a2 2 0 0 1 2 2v3H5V14z" fill="currentColor"/>',
+  necklace: '<path d="M5 3c0 7 3 10 7 10s7-3 7-10" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M12 12l4 5-4 5-4-5z" fill="currentColor"/>',
+  ring: '<circle cx="12" cy="14.5" r="6" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M12 2l3 4-3 2.5L9 6z" fill="currentColor"/>',
+  charm: '<path d="M12 2l3 6 6 1-4.5 4.5L18 20l-6-3-6 3 1.5-6.5L3 9l6-1z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>',
+  bag: '<path d="M8 7V6a4 4 0 0 1 8 0v1h3l1 14H4L5 7z" fill="currentColor"/>',
+  lock: '<path d="M7 11V8a5 5 0 0 1 10 0v3" fill="none" stroke="currentColor" stroke-width="2.6"/><rect x="5" y="11" width="14" height="10" rx="2" fill="currentColor"/>',
+  shard: '<path d="M12 2l6 8-6 12-6-12z" fill="currentColor"/>',
 };
 export const SKULL_D = 'M12 3a7 7 0 0 0-7 7c0 2 1 3.5 2 4.5V18h10v-3.5c1-1 2-2.5 2-4.5a7 7 0 0 0-7-7z';
 export const TENT_D = 'M12 3L2 20h20zM12 11l-3.5 9h7z';
