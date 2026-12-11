@@ -1,18 +1,16 @@
 // HUD: level badge, HP / Rune / XP bars, buffs, skill buttons with cooldown rings, top buttons, area name.
-import { PASSIVES, AREAS, MONSTERS } from '../config.js';
+import { PASSIVES, AREAS, MONSTERS, SKILLS } from '../config.js';
 import { ico, P } from './icons.js';
 
 // id, label, icon, size, right/bottom offset of the centre from the safe-area edge (px), rune cost badge
-// Attack and Blink are fixed. The 4 skill slots follow progress.loadout() (setSkills): slot 0 is the top button.
+// Attack and Blink are fixed. The 4 skill slots show one skill page (setSkills): slot 0 is the top button. The swap button (setSwap) shows the other page.
 const AB = [
   ['attack', '', 'attack', 88, 52, 54, ''],
   ['blink', 'Blink', 'blink', 54, 192, 44, ''],
 ];
 const SLOTS = [[33, 193], [113, 180], [173, 124], [240, 120]]; // right / bottom offsets of the 4 skill slots (the 4th opens at Rune Awakening)
-const SK = { // skill id -> label, icon, rune cost badge
-  runeforge: ['Forge', 'forge', '2'], frenzy: ['Frenzy', 'frenzy', '3'], rupture: ['Rupture', 'rupture', '1+'], echoCall: ['Echo', 'echoCall', ''],
-  runeMend: ['Mend', 'runeMend', '2'], // Batch C2
-};
+// skill id -> label, icon, rune cost badge: from the SKILLS registry (config.js: short, icon, cost); Blink has its own button
+const SK = Object.fromEntries(Object.entries(SKILLS).filter(([, s]) => !s.own).map(([id, s]) => [id, [s.short, s.icon, s.cost]]));
 const BUFFS = [
   ['runeforge', 'forge', 'var(--acc)'], ['frenzy', 'frenzy', '#ffb02a'], ['bloodrush', 'rush', '#ffd84a'],
   ['shield', 'shield', '#6ac8ff'], ['tailwind', 'wind', '#7be0b0'],
@@ -43,6 +41,7 @@ export function createHud(game) {
   };
   for (const a of AB) h += btn(...a);
   SLOTS.forEach(([r, b], i) => { h += btn('runeforge', '', 'forge', 54, r, b, '', ' slot hid'); });
+  h += `<button class="swapb" data-a="swap" aria-label="swap skill page">${ico('swap', 24)}<i class="pgn">1</i><span class="dot"></span></button>`; // skill pages: shown only when page 2 holds a skill
   h += '<div class="echips"></div>';
   el.innerHTML = h;
 
@@ -53,6 +52,7 @@ export function createHud(game) {
   const slotEls = [...el.querySelectorAll('.ab.slot')];
   const chipsEl = $('.echips'); let chips = []; // [{ type, el, ei, en, bar, fill }]
   const dotStats = $('[data-a=stats] .dot'), dotSkills = $('[data-a=skills] .dot'), dotBag = $('[data-a=bag] .dot');
+  const swapB = $('.swapb'), swapDot = swapB.querySelector('.dot'), swapPg = swapB.querySelector('.pgn');
   const areaName = $('.mm-name'), autoB = $('.autob'), travelB = $('.travel'), atkB = $('.ab.atk');
   const secs = s => (s >= 10 ? Math.ceil(s) : Math.ceil(s * 10) / 10) + 's';
 
@@ -60,6 +60,8 @@ export function createHud(game) {
     el,
     setDots(stats, skills, bagNew, bagFull) { setCls(dotStats, 'on', !!stats); setCls(dotSkills, 'on', !!skills); setCls(dotBag, 'on', !!(bagNew || bagFull)); setCls(dotBag, 'full', !!bagFull); },
     setAuto(on) { setCls(autoB, 'on', !!on); },
+    // show = page 2 is open and holds a skill; ready = a skill on the hidden page can be cast now (the dot); page = the page shown (1 or 2)
+    setSwap(show, ready, page) { setCls(swapB, 'on', !!show); setCls(swapDot, 'on', !!ready); setText(swapPg, String(page)); },
     setTravel(on) { setCls(travelB, 'on', !!on); },
     setLocked(on) { setCls(atkB, 'locked', !!on); },
     setArea(a) { setText(areaName, AREAS[a]?.name || '-'); },

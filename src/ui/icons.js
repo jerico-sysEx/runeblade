@@ -30,7 +30,27 @@ export const P = {
   runeMend: '<path d="M12 21s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 8a4.3 4.3 0 0 1 7.5 2.8C19.5 16.4 12 21 12 21z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M12 10.5v6.5M9 13.6h6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
   hunger: '<path d="M5 4l3 7-3 9M19 4l-3 7 3 9M12 3v18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
   echoCall: '<circle cx="12" cy="12" r="3.4" fill="currentColor"/><path d="M7.2 7.2a6.8 6.8 0 0 0 0 9.6M16.8 7.2a6.8 6.8 0 0 1 0 9.6M4.2 4.2a11 11 0 0 0 0 15.6M19.8 4.2a11 11 0 0 1 0 15.6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+  swap: '<path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>',
   echoes: '<path d="M8 4l5 7.5L8 20l-5-8.5z" fill="currentColor"/><path d="M15 4l6 7.5L15 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" opacity=".85"/>',
+  // skills build 1 steps 4 and 5 (24x24, one colour like the others)
+  cyclone: '<path d="M12 3a9 9 0 0 1 9 9M12 21a9 9 0 0 1-9-9M16 12a4 4 0 0 1-4 4M8 12a4 4 0 0 1 4-4" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="M21 8l0 4-4 0M3 16l0-4 4 0" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
+  lunge: '<path d="M3 12h13M11 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 6v12" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>',
+  fang: '<path d="M4 4l5 16 3-9zM12 11l3 9 5-16-8 7z" fill="currentColor"/>',
+  backstep: '<path d="M20 12H8M13 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 7v10" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="2 3"/>',
+  leap: '<path d="M3 19c3-11 15-11 18 0M17 15l4 4-5 1" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 21h6" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>',
+  nova: '<circle cx="12" cy="12" r="3.2" fill="currentColor"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5M5 5l3.5 3.5M15.5 15.5L19 19M19 5l-3.5 3.5M8.5 15.5L5 19" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+  ward: '<path d="M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/><path d="M12 7l3 5-3 5-3-5z" fill="currentColor"/>',
+  flame: '<path d="M12 2c0 4 5 6 5 11a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3 1-6 1-10z" fill="currentColor"/><path d="M12 21a2.5 2.5 0 0 1-2.5-2.5c0-1.6 1.4-2.4 2.5-4 1.1 1.6 2.5 2.4 2.5 4A2.5 2.5 0 0 1 12 21z" fill="#000" opacity=".35"/>',
+  frost: '<path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M9 4l3 2 3-2M9 20l3-2 3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  starfall: '<path d="M17 3l-1.2 3.6L19 8l-3.2 1.2L14.5 13 13 9.4 9.5 8l3.5-1.4z" fill="currentColor"/><path d="M12 12L3 21M13 16l-5 5M8 11l-5 5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+  command: '<path d="M8 4l4 6-4 7-4-7z" fill="currentColor"/><path d="M16 4l4 6-4 7-4-7z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M12 19v3" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>',
+  mark: '<circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="2.4" fill="currentColor"/><path d="M12 1v5M12 18v5M1 12h5M18 12h5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>',
+  soul: '<path d="M12 3c4 0 7 3 7 7v8l-2.5-2-2.3 2-2.2-2-2.2 2-2.3-2L5 18v-8c0-4 3-7 7-7z" fill="currentColor"/><circle cx="9.3" cy="10.5" r="1.5" fill="#000" opacity=".45"/><circle cx="14.7" cy="10.5" r="1.5" fill="#000" opacity=".45"/>',
+  burst: '<path d="M12 2l2.2 6.3L21 7l-4.3 5 4.3 5-6.8-1.3L12 22l-2.2-6.3L3 17l4.3-5L3 7l6.8 1.3z" fill="currentColor"/>',
+  grasp: '<path d="M6 21c0-6-2-8-2-12M12 21V6M18 21c0-6 2-8 2-12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="M4 9l2-4 2 4M10 6l2-4 2 4M16 9l2-4 2 4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+  swapEcho: '<path d="M7 3l4 5-4 5-4-5z" fill="currentColor"/><path d="M17 11l4 5-4 5-4-5z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M13 6h4a3 3 0 0 1 3 3M11 18H7a3 3 0 0 1-3-3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+  domain: '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="3.5 2.5"/><path d="M12 7l3 5-3 5-3-5z" fill="currentColor"/>',
+  rise: '<path d="M12 21V8M6 14l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 4h14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>',
 };
 export const SKULL_D = 'M12 3a7 7 0 0 0-7 7c0 2 1 3.5 2 4.5V18h10v-3.5c1-1 2-2.5 2-4.5a7 7 0 0 0-7-7z';
 export const TENT_D = 'M12 3L2 20h20zM12 11l-3.5 9h7z';

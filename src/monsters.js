@@ -2,12 +2,14 @@
 // Batch C1: ally echoes (game.allies) share the rigs, the rig budget and the push-apart pass; monster targets (m.tgt); the Awakening Trial boss.
 // Contract: src/CONTRACT.md (game.monsters, 'kill', 'heroHit', 'bossSpawn', 'bossDeath', game.bossTimers, game.inBossFight, game.allies, 'trialStart' / 'trialEnd').
 import * as THREE from 'three';
-import { HERO, MONSTERS, MONSTER_RULES, ECHO_RULES, ECHO_LOOK, TRIAL, monsterHp, monsterAtk, monsterXp } from './config.js';
+import { HERO, MONSTERS, MONSTER_MODELS, MONSTER_RULES, ECHO_RULES, ECHO_LOOK, TRIAL, monsterHp, monsterAtk, monsterXp } from './config.js';
 import { toScreen } from './fx/project.js';
 import { glowSprite, outlineMaterial } from './fx/toon.js';
 import { showHit } from './fx/crit.js';
 import { puffcap, burrbit, mossback, barkling, gloomwisp } from './monsters/builders.js';
 import { loadSkeletons, createSkeletonRig, hasSkeleton } from './monsters/skeletons.js';
+import { loadModels, createModelRig, hasModel } from './monsters/models.js';
+import { parseMonModel, resolveOverride, applyStatus, tickStatus, clearStatus, speedMul, echoFactor } from './monsters/rules.js';
 
 const Q = new URLSearchParams(location.search);
 const TEST = Q.has('montest'), PASSIVE = Q.has('passive');
@@ -15,6 +17,7 @@ const ORB_LIFE = 3.5, MAX_ORBS = 24;
 const DEATH_FADE = 0.9;
 
 // Per-type look and combat shape. r = body radius, tagY = name tag height, stomp = boss circle radius, orb = ranged projectile colour.
+// model = a MONSTER_MODELS key (GLB model; none set yet, tests: ?monmodel=type:key). Without it, or when it failed to load: build (code) or sk (KayKit skeleton).
 const VIS = {
   puffcap:       { r: 0.7, tagY: 1.9, build: () => puffcap(Math.random() * 6) },
   burrbit:       { r: 0.6, tagY: 1.8, build: () => burrbit(Math.random() * 6) },
@@ -28,6 +31,10 @@ const VIS = {
   graveKnight:   { r: 1.3, tagY: 4.6, stomp: 5.2, sk: true, atk: '2H_Melee_Attack_Chop' },
 };
 const CLIP = { idle: 'Idle', combat: 'Idle_Combat', walk: 'Walking_D_Skeletons', run: 'Running_C', hit: 'Hit_A', death: 'Death_C_Skeletons' };
+
+// The GLB model of a type once it loaded, else null (the builder / skeleton path). usable = the type has some look to spawn with.
+const modelOf = type => { const k = VIS[type]?.model; return k && hasModel(k) ? k : null; };
+const usable = type => { const v = VIS[type]; return !!v && (!!modelOf(type) || (v.sk ? hasSkeleton(type) : !!v.build)); };
 
 let game, scene, heightAt = () => 0;
 let all = [], active = [], cand = [];
@@ -67,21 +74,27 @@ export async function init(g) {
   const types = new Set();
   for (const z of zones) for (const t of z.types || []) types.add(t);
   for (const t of Object.keys(bosses || {})) types.add(t);
-  await loadSkeletons([...types]);
+  if (TEST && Q.has('monmodel')) { // test override: ?monmodel=type:key
+    const r = resolveOverride(parseMonModel(Q.get('monmodel')), Object.keys(VIS), MONSTER_MODELS);
+    for (const [t, k] of Object.entries(r.set)) VIS[t].model = k;
+    for (const w of r.warnings) console.warn('monsters:', w);
+  }
+  await Promise.all([loadSkeletons([...types]), loadModels(Object.values(VIS).map(v => v.model).filter(Boolean))]);
 
   for (const z of zones) {
-    const list = (z.types || []).filter(t => MONSTERS[t] && VIS[t] && (!VIS[t].sk || hasSkeleton(t)));
+    const list = (z.types || []).filter(t => MONSTERS[t] && usable(t));
     if (!list.length) continue;
     const n = z.count || rint(3, 5);
     for (let i = 0; i < n; i++) addMonster(i < list.length ? list[i] : list[rint(0, list.length - 1)], z, null);
   }
   for (const [type, spot] of Object.entries(bosses || {})) {
-    if (!MONSTERS[type] || !VIS[type] || (VIS[type].sk && !hasSkeleton(type))) continue;
+    if (!MONSTERS[type] || !usable(type)) continue;
     game.bossTimers[type] = 0;
     addMonster(type, null, spot);
   }
   // allies and targets (Batch C1)
-  game.allies = { list: allies, sync: syncAllies, recallAll };
+  game.allies = { list: allies, sync: syncAllies, recallAll, command: allyCommand, burst: allyBurst, swap: allySwap, reviveAll, healAll, setDomain, mark: allyMark }; // echo skills (combat.js SKILL_FX)
+  game.monsterStatus = applyStatus; // (m, 'slow' | 'root' | 'mark', seconds, mult): Frost Glyph, Abyss Grasp, Dread Mark
   allyHead = game.hero?.facing || 0;
   game.on('hit', e => { if (e?.monster) { lastHitM = e.monster; lastHitT = game.time; } }); // the hero's hits only (combat.js)
   game.on('travel', () => { travelT = 0.25; if (trialM) trialQuit = true; }); // hero.js lands after 0.2 s, then the echoes follow; the trial fails
@@ -145,8 +158,9 @@ function addMonster(type, zone, spot) {
     state: 'idle', t: 0, cd: 0, yaw: Math.random() * 6.28, moving: false, mvSpeed: 0, wx: null, wz: 0, wT: rnd(0.5, 3), wStuck: 0,
     kx: 0, kz: 0, stopT: 0, hitT: 0, flash: 0, deathT: 0, respT: 0, recDur: 0.6, strafe: Math.random() < 0.5 ? 1 : -1, strafeT: 0, retT: 0, lastHit: -99,
     rig: null, tag: null, d2: 0, sx: 0, sy: 0, svis: false, atkYaw: 0, anim: null,
+    slowT: 0, slowMul: 1, rootT: 0, markT: 0, markMult: 1, // statuses of the new skills (monsters/rules.js); cleared by spawnAt, die and deactivate
   };
-  m.hit = (dmg, opts) => hitMonster(m, dmg, opts);
+  m.hit =(dmg, opts) => hitMonster(m, dmg, opts);
   spawnAt(m);
   all.push(m);
   return m;
@@ -167,7 +181,7 @@ function spawnAt(m) {
   }
   m.pos.set(m.home.x, heightAt(m.home.x, m.home.z), m.home.z);
   m.alive = true; m.aggro = false; m.state = 'idle'; m.t = 0; m.cd = rnd(0.3, 1); m.wx = null; m.wT = rnd(0.5, 3);
-  m.kx = m.kz = 0; m.stopT = m.hitT = m.flash = m.deathT = 0; m.retT = 0;
+  m.kx = m.kz = 0; m.stopT = m.hitT = m.flash = m.deathT = 0; m.retT = 0; clearStatus(m);
   if (m.tag) refreshTagText(m);
 }
 
@@ -189,7 +203,7 @@ function hitMonster(m, dmg, opts) {
 }
 
 function die(m) {
-  m.hp = 0; m.alive = false; m.aggro = false; m.state = 'dead'; m.deathT = 0; m.t = 0; m.tgt = null; m.tauntT = 0;
+  m.hp = 0; m.alive = false; m.aggro = false; m.state = 'dead'; m.deathT = 0; m.t = 0; m.tgt = null; m.tauntT = 0; clearStatus(m);
   m.respT = m.trial ? Infinity : m.boss ? m.cfg.respawn : MONSTER_RULES.respawn;
   if (m.boss && !m.trial) game.bossTimers[m.type] = m.respT;
   if (m.tag) m.tag.el.style.display = 'none';
@@ -214,9 +228,13 @@ function acquireRig(m) {
 }
 
 function makeRig(m) {
-  const vis = m.vis, wrap = new THREE.Group(); wrap.rotation.order = 'YXZ';
-  const rig = { type: m.type, atkClip: vis.atk, fading: false, wrap, sk: !!vis.sk, build: null, mixer: null, clips: null, actions: {}, curAct: null, cur: null, phase: 0, mats: [], toon: [], outlines: [], sprites: [], marker: null, charge: null, aura: null, flashOn: false, pose: { windup: 0, strike: 0 } };
-  if (vis.sk) {
+  const vis = m.vis, wrap = new THREE.Group(), mk = modelOf(m.type); wrap.rotation.order = 'YXZ';
+  // sk = driven by the mixer (KayKit skeleton or GLB model); names / spd = play() key -> clip name / extra timeScale
+  const rig = { type: m.type, names: { ...CLIP, atk: vis.atk }, spd: {}, fading: false, wrap, sk: !!(mk || vis.sk), build: null, mixer: null, clips: null, actions: {}, curAct: null, cur: null, phase: 0, mats: [], toon: [], outlines: [], sprites: [], marker: null, charge: null, aura: null, flashOn: false, pose: { windup: 0, strike: 0 } };
+  if (mk) {
+    const s = createModelRig(mk);
+    wrap.add(s.root); rig.mixer = s.mixer; rig.clips = s.clips; rig.names = s.names; rig.spd = s.spd;
+  } else if (vis.sk) {
     const s = createSkeletonRig(m.type);
     wrap.add(s.root); rig.mixer = s.mixer; rig.clips = s.clips; rig.aura = s.aura;
   } else {
@@ -287,7 +305,7 @@ function activate(m) {
 
 function deactivate(m) {
   if (m.alive) { // out of sight: reset
-    m.aggro = false; m.state = 'idle'; m.hp = m.maxHp; m.wx = null; m.kx = m.kz = 0; m.tgt = null; m.tauntT = 0;
+    m.aggro = false; m.state = 'idle'; m.hp = m.maxHp; m.wx = null; m.kx = m.kz = 0; m.tgt = null; m.tauntT = 0; clearStatus(m);
     m.pos.set(m.home.x, heightAt(m.home.x, m.home.z), m.home.z);
   }
   releaseRig(m);
@@ -296,14 +314,15 @@ function deactivate(m) {
 
 function play(rig, key, { once = false, ts = 1, fade = 0.2, force = false } = {}) {
   if (!rig.mixer) return;
-  const name = key === 'atk' ? rig.atkClip : CLIP[key];
-  if (rig.cur === key && !force) { if (rig.curAct) rig.curAct.timeScale = ts; return; }
+  const name = rig.names[key]; if (!name) return; // a model without that optional clip (hit): the flash only
+  const sp = rig.spd[key] || 1; // per-model speed of the role (never the attack)
+  if (rig.cur === key && !force) { if (rig.curAct) rig.curAct.timeScale = ts * sp; return; }
   const clip = THREE.AnimationClip.findByName(rig.clips, name); if (!clip) return;
   const a = rig.actions[name] || (rig.actions[name] = rig.mixer.clipAction(clip));
-  a.reset(); a.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, Infinity); a.clampWhenFinished = once; a.timeScale = ts;
+  a.reset(); a.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, Infinity); a.clampWhenFinished = once; a.timeScale = ts * sp;
   if (rig.curAct && rig.curAct !== a) a.crossFadeFrom(rig.curAct, fade, false);
   a.play(); rig.curAct = a; rig.cur = key;
-  rig.clipDur = clip.duration;
+  rig.clipDur = clip.duration / sp;
 }
 
 function setFlash(rig, v) {
@@ -422,6 +441,7 @@ function updateOrbs(dt, t, hero, heroOk) {
 /* ============================ movement helpers ============================ */
 
 function tryMove(m, dx, dz) {
+  if (m.rootT > 0) return false; // rooted (Abyss Grasp): no movement, no knockback, no push
   const w = game.world, x = m.pos.x, z = m.pos.z;
   if (!w?.blocked || !w.blocked(x + dx, z + dz, m.cr)) { m.pos.x = x + dx; m.pos.z = z + dz; return true; }
   if (!w.blocked(x + dx, z, m.cr)) { m.pos.x = x + dx; return true; }
@@ -435,6 +455,7 @@ function turn(m, target, dt, rate = 9) {
 function moveToward(m, tx, tz, sp, dt, face = true) {
   const dx = tx - m.pos.x, dz = tz - m.pos.z, d = Math.hypot(dx, dz);
   if (d < 1e-3) return 0;
+  if (m.rootT > 0) { if (face) turn(m, Math.atan2(dx, dz), dt); return d; } // rooted: it turns, it does not walk
   const step = Math.min(sp * dt, d);
   tryMove(m, dx / d * step, dz / d * step);
   m.moving = true; m.mvSpeed = sp;
@@ -496,7 +517,7 @@ function simulate(m, dt, hero, heroOk) {
   if (m.tauntT > 0) m.tauntT -= dt;
   if (m.tgt && (!m.tgt.alive || !m.tgt.rig)) { m.tgt = null; m.tauntT = 0; } // a downed, waiting or removed echo: back to the hero
   if (m.kx || m.kz) { tryMove(m, m.kx * dt, m.kz * dt); const f = Math.exp(-9 * dt); m.kx *= f; m.kz *= f; if (Math.abs(m.kx) + Math.abs(m.kz) < 0.05) m.kx = m.kz = 0; }
-  const sp = m.cfg.speed, hx = heroOk ? hero.pos.x : 0, hz = heroOk ? hero.pos.z : 0;
+  const sp = m.cfg.speed * speedMul(m), hx = heroOk ? hero.pos.x : 0, hz = heroOk ? hero.pos.z : 0; // speedMul: Frost Glyph slow
   const dx = hx - m.pos.x, dz = hz - m.pos.z, d = Math.hypot(dx, dz); // the hero: sight aggro and leash
   // the target: an echo (m.tgt) or the hero
   const tg = m.tgt, tx = tg ? tg.pos.x : hx, tz = tg ? tg.pos.z : hz;
@@ -601,7 +622,7 @@ function makeAlly(type) {
   const obj = new THREE.Group(); obj.visible = false; obj.scale.setScalar(sc); scene.add(obj);
   const a = {
     id: nextId++, type, role: null, level: 1, obj, pos: obj.position, radius: vis.r * sc, hp: 1, maxHp: 1, alive: true, state: 'waiting', recoverT: 0,
-    ally: true, cfg, vis, boss, poolKey: 'ally:' + type, tint: ECHO_LOOK.color, cr: Math.min(vis.r * sc * 0.7, 1.0), noRig: !!vis.sk && !hasSkeleton(type),
+    ally: true, cfg, vis, boss, poolKey: 'ally:' + type, tint: ECHO_LOOK.color, cr: Math.min(vis.r * sc * 0.7, 1.0), noRig: !usable(type),
     stats: null, tgt: null, act: null, slamNext: false, t: 0, cd: 0, slamT: 0, tauntT: 0, healT: 0, thinkT: 0, holdT: 0, stuckT: 0, slot: 0, want: false,
     yaw: 0, moving: false, mvSpeed: 0, hitT: 0, flash: 0, stopT: 0, deathT: 0, rig: null, tag: null,
   };
@@ -798,9 +819,72 @@ function heal(a, hero, heroOk) {
 
 function allyDeal(a, m, dmg) {
   if (!m.alive) return;
-  dmg = Math.max(1, Math.round(dmg));
+  const h = game.hero, inDom = domain.t > 0 && !!h?.pos && (a.pos.x - h.pos.x) ** 2 + (a.pos.z - h.pos.z) ** 2 <= domain.r * domain.r;
+  dmg = Math.max(1, Math.round(dmg * echoFactor(inDom, domain.mult, m))); // Sovereign Domain and Dread Mark (1 when neither runs)
   m.hit(dmg, { source: 'echo', ally: a });
   echoNumber(m, dmg);
+}
+
+/* ---------------------------- echo skills: the hero-side skills that act on the echoes (called from combat.js SKILL_FX) ---------------------------- */
+
+const domain = { t: 0, r: 6, mult: 1.3 }; // Sovereign Domain: the field follows the hero; echoes inside deal x mult
+const upAllies = () => allies.filter(a => a.alive && a.rig && a.stats); // echoes that are up (drawn, not downed)
+// Echo Command: every echo that is up strikes m once for its own hit (stats.atk) x mult. Returns the number of strikes.
+function allyCommand(m, mult) {
+  if (!m?.alive) return 0;
+  let n = 0;
+  for (const a of upAllies()) { if (!m.alive) break; allyDeal(a, m, a.stats.atk * mult); fxGlow(a.pos, 1.4, 0.4); n++; }
+  if (n) fxRing(m.pos, 1.6, 0.4);
+  return n;
+}
+// Echo Burst: the weakest echo (lowest HP share) explodes: dmg to every monster within radius of it (through allyDeal), then it is downed (the normal recovery time).
+// Returns { x, z, hits } or null when no echo is up.
+function allyBurst(radius, dmg) {
+  let a = null;
+  for (const q of upAllies()) if (!a || q.hp / q.maxHp < a.hp / a.maxHp) a = q;
+  if (!a) return null;
+  const out = { x: a.pos.x, z: a.pos.z, hits: 0 };
+  for (const q of active) if (q.alive && (q.pos.x - out.x) ** 2 + (q.pos.z - out.z) ** 2 <= (radius + q.radius) ** 2) { allyDeal(a, q, dmg); out.hits++; }
+  fxRing(a.pos, radius, 0.45);
+  downAlly(a);
+  return out;
+}
+// Shade Swap: the hero and an echo change places. Which echo: the one nearest to `near` ({x, z}, an enemy) or, with no enemy, the farthest from the hero. Returns the echo type or null.
+function allySwap(near) {
+  const h = game.hero; if (!h?.pos) return null;
+  let best = null, bd = 0;
+  for (const a of upAllies()) {
+    const d = near ? -Math.hypot(a.pos.x - near.x, a.pos.z - near.z) : Math.hypot(a.pos.x - h.pos.x, a.pos.z - h.pos.z);
+    if (!best || d > bd) { best = a; bd = d; }
+  }
+  if (!best) return null;
+  const hx = h.pos.x, hz = h.pos.z;
+  h.pos.x = best.pos.x; h.pos.z = best.pos.z; best.pos.x = hx; best.pos.z = hz;
+  best.pos.y = heightAt(hx, hz); best.tgt = null; best.act = null; best.stuckT = 0;
+  fxGlow(best.pos, 1.8, 0.5); fxRing(best.pos, 1.5, 0.35);
+  return best.type;
+}
+// Rise Again: every downed echo is back at once (also the ones sent away while downed). One that is still showing its fall comes back when its body has gone.
+function reviveAll() {
+  let n = 0;
+  for (const k of Object.keys(downUntil)) delete downUntil[k];
+  for (const a of allies) {
+    if (a.state !== 'downed') continue;
+    n++;
+    if (a.rig) a.recoverT = 0; else reviveAlly(a);
+  }
+  return n;
+}
+// Soul Harvest: every echo that is up heals `amount` HP (capped at its max).
+function healAll(amount) {
+  for (const a of upAllies()) { a.hp = Math.min(a.maxHp, a.hp + amount); fxGlow(a.pos, 1.2, 0.6); }
+}
+function setDomain(sec, radius, mult) { domain.t = sec; domain.r = radius; domain.mult = mult; }
+// Dread Mark: m takes x mult from echoes for sec s, and the echoes pick it as their target.
+function allyMark(m, sec, mult) {
+  if (!applyStatus(m, 'mark', sec, mult)) return false;
+  lastHitM = m; lastHitT = game.time;
+  return true;
 }
 
 // Small echo damage numbers in ECHO_LOOK.color; only with the damage-number setting 'all' (echo hits never crit).
@@ -881,7 +965,7 @@ function updateFx(dt) {
 function startTrial() {
   const h = game.hero, type = TRIAL.base, vis = VIS[type], cfg = MONSTERS[type];
   if (trialM) return;
-  if (!h?.pos || !vis || !cfg || (vis.sk && !hasSkeleton(type))) { game.emit('trialEnd', { won: false }); return; }
+  if (!h?.pos || !vis || !cfg || !usable(type)) { game.emit('trialEnd', { won: false }); return; }
   const cr = Math.min(vis.r * 0.7, 1.0), w = game.world, f = h.facing || 0;
   let x = h.pos.x, z = h.pos.z, found = false;
   for (const da of [0, 0.5, -0.5, 1, -1, 1.6, -1.6, 2.4, -2.4, Math.PI]) {
@@ -962,7 +1046,9 @@ export function update(dt, t) {
   if (trialM && trialM.alive && (trialQuit || !heroOk || (trialM.pos.x - hero.pos.x) ** 2 + (trialM.pos.z - hero.pos.z) ** 2 > TRIAL.failDist * TRIAL.failDist)) failTrial();
   trialQuit = false;
   // respawn and boss timers (all monsters, cheap)
+  if (domain.t > 0) domain.t = Math.max(0, domain.t - dt);
   for (const m of all) {
+    if (m.slowT > 0 || m.rootT > 0 || m.markT > 0) tickStatus(m, dt); // statuses of the new skills run on game time, in sight or not
     if (m.state !== 'dead' || m.trial) continue;
     m.respT -= dt;
     if (m.boss) game.bossTimers[m.type] = Math.max(0, m.respT);

@@ -3,20 +3,22 @@
 // Nothing here locks an existing skill or fork: awakening only adds the 4th skill slot, Echo Call, Rune Mend and echo slots.
 // Batch C2: 5 skills for 4 slots. Open skills that are not in the loadout show in a "Not equipped" row: tap a slot, then a skill there
 // (or the other way round) to put it in that slot. Tap 2 slots to swap them.
-import { AWAKENING, MONSTERS, SKILLS, DEFAULT_LOADOUT, SKILL_POOL, SKILL_STAGE } from '../config.js';
+// Skill pages (build 1 step 3): page 1 = the 3 or 4 slots as before, page 2 = 4 more slots from hero level SKILL_PAGE2_LEVEL (a slot can be empty). Slots of both pages
+// swap with each other, a skill from "Not equipped" goes into any slot, "Remove" empties a page-2 slot. Page 1 always keeps 4 skills.
+import { AWAKENING, MONSTERS, SKILLS, DEFAULT_LOADOUT, SKILL_POOL, SKILL_STAGE, SKILL_PAGE2_LEVEL, LOADOUT_SIZE } from '../config.js';
 import { shownSkills, skillOpen } from '../echoes/rules.js';
 import { ico } from './icons.js';
 
-const ICON = { runeforge: 'forge', frenzy: 'frenzy', rupture: 'rupture', echoCall: 'echoCall', runeMend: 'runeMend' };
-
 export function createAwaken(game, ui) {
-  const st = { sel: null }; // first tap: { k } = a slot (index in the shown list) | { spare: id } = a skill not equipped
+  const st = { sel: null, msg: '' }; // first tap: { pg, i } = a slot (page, index in that page's list) | { spare: id } = a skill not equipped
   const pr = () => game.progress;
 
-  // Skills on the shown slots (echoes/rules.shownSkills) with their index in the full loadout, and the open skills not in the loadout.
+  // Page 1: the shown slots (echoes/rules.shownSkills) with their index in the full loadout. Page 2: its 4 slots (null = empty). spare: open skills on no page.
   function shown() {
-    const p = pr(), full = (p?.loadout?.() || DEFAULT_LOADOUT).slice(), stage = p?.stage?.() ?? 0, ids = shownSkills(full, stage);
-    return { full, list: ids.map(id => ({ id, i: full.indexOf(id) })), spare: SKILL_POOL.filter(id => !full.includes(id) && skillOpen(id, stage)) };
+    const p = pr(), full = (p?.loadout?.() || DEFAULT_LOADOUT).slice(), full2 = (p?.loadout2?.() || Array(LOADOUT_SIZE).fill(null)).slice();
+    const stage = p?.stage?.() ?? 0, level = p?.level ?? 1, ids = shownSkills(full, stage, level), open2 = !!p?.page2Open?.();
+    return { full, full2, open2, level, list: ids.map(id => ({ id, i: full.indexOf(id) })), list2: full2.map((id, i) => ({ id, i })),
+      spare: SKILL_POOL.filter(id => !full.includes(id) && !full2.includes(id) && skillOpen(id, stage, level)) };
   }
 
   const unlocks = (a, i) => {
@@ -38,12 +40,15 @@ export function createAwaken(game, ui) {
 
   function html() {
     const p = pr(); if (!p) return '';
-    const stage = p.stage?.() ?? 0, { list, spare } = shown();
-    const slots = list.map((s, k) => {
-      const nm = SKILLS[s.id]?.name || s.id;
-      return `<button class="los${st.sel?.k === k ? ' sel' : ''}" data-a="lo" data-k="${k}"><i class="n">${k + 1}</i>${ico(ICON[s.id] || 'node', 22)}<span>${nm}</span></button>`;
-    }).join('');
-    const spares = spare.map(id => `<button class="los spare${st.sel?.spare === id ? ' sel' : ''}" data-a="lospare" data-id="${id}"><i class="n">-</i>${ico(ICON[id] || 'node', 22)}<span>${SKILLS[id].name}</span></button>`).join('');
+    const stage = p.stage?.() ?? 0, { list, list2, open2, level, spare } = shown();
+    const isSel = (pg, i) => st.sel?.pg === pg && st.sel.i === i;
+    const slot = (pg, s, k) => s.id
+      ? `<button class="los${isSel(pg, s.i) ? ' sel' : ''}" data-a="lo" data-pg="${pg}" data-i="${s.i}"><i class="n">${k + 1}</i>${ico(SKILLS[s.id]?.icon || 'node', 22)}<span>${SKILLS[s.id]?.name || s.id}</span></button>`
+      : `<button class="los empty${isSel(pg, s.i) ? ' sel' : ''}" data-a="lo" data-pg="${pg}" data-i="${s.i}"><i class="n">${k + 1}</i><span>Empty</span></button>`;
+    const slots = list.map((s, k) => slot(1, s, k)).join('');
+    const slots2 = list2.map((s, k) => slot(2, s, k)).join('');
+    const clear = st.sel?.pg === 2 && list2[st.sel.i]?.id ? '<button class="btn mini" data-a="loclear">Remove</button>' : '';
+    const spares = spare.map(id => `<button class="los spare${st.sel?.spare === id ? ' sel' : ''}" data-a="lospare" data-id="${id}"><i class="n">-</i>${ico(SKILLS[id].icon || 'node', 22)}<span>${SKILLS[id].name}</span></button>`).join('');
     const track = AWAKENING.map((a, i) => {
       const done = i < stage, cur = i === stage, rq = i > stage ? needs(a, p) : [];
       return `<div class="stg${cur ? ' cur' : done ? ' done' : ''}"><div class="sn">${done ? '&#10003; ' : ''}${a.name}</div>` +
@@ -51,23 +56,34 @@ export function createAwaken(game, ui) {
         unlocks(a, i).map(u => `<div class="su">${u}</div>`).join('') +
         (rq.length ? '<div class="sm">Needs</div>' + rq.map(([t, ok]) => `<div class="sq${ok ? ' ok' : ''}">${ok ? '&#10003;' : '&#9675;'} ${t}</div>`).join('') : '') + '</div>';
     }).join('');
-    return `<div class="awbody"><div class="awh">Loadout <span>Tap a slot, then another to swap${spares ? ', or a skill below to put it in' : ''}. Keys 1-${list.length}. Blink Step has its own button (key K).</span></div>` +
-      `<div class="lo">${slots}</div>` + (spares ? `<div class="awh">Not equipped <span>Called echoes stay called without Echo Call.</span></div><div class="lo">${spares}</div>` : '') +
+    return `<div class="awbody"><div class="awh">Page 1 <span>Tap a slot, then another to swap${spares ? ', or a skill below to put it in' : ''}. Keys 1-${list.length}. Blink Step has its own button (key K).</span></div>` +
+      `<div class="lo">${slots}</div>` +
+      (open2 ? `<div class="awh">Page 2 <span>The swap button on the screen (key Tab) shows it. Skills here keep their cooldown and AUTO uses them.</span>${clear}</div><div class="lo">${slots2}</div>`
+        : `<div class="awh">Page 2 <span>Opens at level ${SKILL_PAGE2_LEVEL} (you are level ${level}): 4 more skill slots.</span></div>`) +
+      (st.msg ? `<div class="awh"><span style="color:var(--bad);margin-left:0">${st.msg}</span></div>` : '') +
+      (spares ? `<div class="awh">Not equipped <span>Called echoes stay called without Echo Call.</span></div><div class="lo">${spares}</div>` : '') +
       `<div class="awh">Awakening <span>Each stage needs every stage before it. Your skills and upgrades stay as they are.</span></div><div class="trk">${track}</div></div>`;
   }
 
   function act(a, el) {
-    if (a !== 'lo' && a !== 'lospare') return false;
-    const p = pr(), { full, list, spare } = shown();
-    if (!p?.setLoadout) return true;
-    const tap = a === 'lo' ? (list[+el.dataset.k] ? { k: +el.dataset.k } : null) : (spare.includes(el.dataset.id) ? { spare: el.dataset.id } : null);
+    if (a !== 'lo' && a !== 'lospare' && a !== 'loclear') return false;
+    const p = pr(), { full, full2, open2, list, spare } = shown();
+    if (!p?.setLoadouts) return true;
+    st.msg = '';
+    const pages = { 1: full, 2: full2 };
+    const commit = () => { if (!p.setLoadouts(full, full2)) st.msg = 'That change is not allowed.'; st.sel = null; ui.syncSkills?.(); };
+    if (a === 'loclear') { const s = st.sel; if (s?.pg === 2 && open2 && full2[s.i]) { full2[s.i] = null; commit(); } return true; }
+    const slotOk = (pg, i) => pg === 1 ? list.some(x => x.i === i) : open2 && i >= 0 && i < LOADOUT_SIZE;
+    const tap = a === 'lo' ? (slotOk(+el.dataset.pg, +el.dataset.i) ? { pg: +el.dataset.pg, i: +el.dataset.i } : null) : (spare.includes(el.dataset.id) ? { spare: el.dataset.id } : null);
     if (!tap) return true;
-    const sel = st.sel, same = sel && (sel.k === tap.k && sel.spare === tap.spare);
+    const sel = st.sel, same = sel && sel.pg === tap.pg && sel.i === tap.i && sel.spare === tap.spare;
     if (!sel || same) { st.sel = same ? null : tap; return true; }
-    if (sel.k != null && tap.k != null) { const i = list[sel.k].i, j = list[tap.k].i; [full[i], full[j]] = [full[j], full[i]]; } // swap 2 slots
-    else if (sel.spare && tap.spare) { st.sel = tap; return true; }
-    else full[list[sel.k ?? tap.k].i] = sel.spare || tap.spare; // a skill from the "Not equipped" row into the slot
-    p.setLoadout(full); st.sel = null; ui.syncSkills?.();
+    if (sel.pg && tap.pg) { // 2 slots (also across pages): swap them
+      const x = pages[sel.pg][sel.i]; pages[sel.pg][sel.i] = pages[tap.pg][tap.i]; pages[tap.pg][tap.i] = x;
+      if (full.some(k => !k)) { st.msg = 'Page 1 needs 4 skills.'; st.sel = null; return true; }
+    } else if (sel.spare && tap.spare) { st.sel = tap; return true; }
+    else { const s = sel.pg ? sel : tap; pages[s.pg][s.i] = sel.spare || tap.spare; } // a skill from the "Not equipped" row into the slot
+    commit();
     return true;
   }
 

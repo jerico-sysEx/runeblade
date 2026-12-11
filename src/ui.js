@@ -1,6 +1,6 @@
 // UI module: HUD, touch + keyboard input, mini-map, panels, toasts. See src/CONTRACT.md (ui.js).
 import { AREAS, MONSTERS, SLOTS, DEFAULT_LOADOUT } from './config.js';
-import { shownSkills } from './echoes/rules.js';
+import { skillPages, pageView, swapPage } from './echoes/rules.js';
 import { itemName, itemColor, rarityLabel } from './items.js';
 import { createHud } from './ui/hud.js';
 import { createMinimap } from './ui/minimap.js';
@@ -49,13 +49,18 @@ export async function init(game) {
   layout(); window.addEventListener('resize', layout);
 
   hud = createHud(game); root.appendChild(hud.el);
-  // skill buttons follow progress.loadout(): echoes/rules.shownSkills (Echo Call from Rune Awakening, Rune Mend from Soul Awakening); chips follow the active echoes
-  ui.skillIds = [];
+  // skill buttons show one page of progress.loadout() / loadout2() (echoes/rules.skillPages: Echo Call from Rune Awakening, Rune Mend from Soul Awakening, page 2 from level 20);
+  // ui.page (1 | 2) is not saved: the game starts on page 1. The swap button and Tab call ui.swapPage(). Chips follow the active echoes.
+  ui.skillIds = []; ui.page = 1; ui.pages = { 1: [], 2: [], equipped: [], open2: false };
   ui.syncSkills = () => {
     const p = game.progress, stage = p?.stage?.() ?? 0, lo = p?.loadout?.() || DEFAULT_LOADOUT;
-    const ids = shownSkills(lo, stage), key = ids.join();
-    if (key !== ui._skKey) { ui._skKey = key; ui.skillIds = ids; hud.setSkills(ids); }
+    ui.pages = skillPages(lo, p?.loadout2?.() || [], stage, p?.level ?? 1);
+    const v = pageView(ui.page, ui.pages); ui.page = v.page; ui.hiddenIds = v.hidden;
+    const key = v.page + ':' + v.shown.join();
+    if (key !== ui._skKey) { ui._skKey = key; ui.skillIds = v.shown; hud.setSkills(v.shown); }
+    hud.setSwap(v.canSwap, v.hidden.some(id => game.combat?.ready?.(id)), v.page); // the dot: a skill on the hidden page is ready
   };
+  ui.swapPage = () => { ui.page = swapPage(ui.page, ui.pages); ui.syncSkills(); };
   ui.syncEchoes = () => {
     const a = game.progress?.activeEchoes?.() || [], key = a.join();
     if (key !== ui._ecKey) { ui._ecKey = key; hud.setEchoes(a); }
@@ -81,6 +86,7 @@ export async function init(game) {
     else if (a === 'mmin') mm.zoomBy(0.25);
     else if (a === 'mmout') mm.zoomBy(-0.25);
     else if (a === 'auto') ui.setSetting('autoSkills', !game.settings.autoSkills);
+    else if (a === 'swap') ui.swapPage();
     else if (a === 'travel') panels.open('travel');
   });
   // tap a lit waystone on the mini-map -> travel list
@@ -92,6 +98,7 @@ export async function init(game) {
   game.on('awakening', () => { ui.syncSkills(); ui.syncEchoes(); });
   game.on('echoes', () => { ui.syncSkills(); ui.syncEchoes(); });
   game.on('levelup', ({ level }) => { overlay.toast(`Level ${level}!`, '+5 stat points'); ui.refreshDots(); });
+  game.on('echoAutoFilled', () => { overlay.toast('Echo ready', 'Tap Echo Call'); ui.refreshDots?.(); });
   game.on('bossSpawn', ({ type }) => overlay.toast(`${MONSTERS[type]?.name || 'A boss'} has appeared`, '', 'boss'));
   game.on('heroDeath', () => { input.unlock(); input.releaseAll(); overlay.showDeath(); });
   game.on('waystoneUnlocked', ({ id }) => { const w = (game.world?.waystones || []).find(q => q.id === id); overlay.toast('Waystone unlocked', w?.name || id); });

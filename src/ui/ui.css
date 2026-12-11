@@ -188,11 +188,13 @@
 .rbui .awbody { flex: 1; min-height: 0; overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; padding: 6px 12px 10px; }
 .rbui .awh { font-size: 12px; color: var(--mut); text-transform: uppercase; letter-spacing: 1px; margin: 6px 0 4px; }
 .rbui .awh span { text-transform: none; letter-spacing: 0; margin-left: 8px; opacity: .85; }
-.rbui .lo { display: flex; gap: 8px; }
+.rbui .lo { display: flex; flex-wrap: wrap; gap: 8px; } /* build 1: 15+ skills in "Not equipped" wrap to rows of 4 */
 .rbui .los { flex: 1; min-width: 0; height: 48px; display: flex; align-items: center; gap: 7px; padding: 0 8px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--pan2); color: var(--tx); font: 600 13px system-ui, sans-serif; cursor: pointer; text-align: left; }
 .rbui .los .n { width: 20px; height: 20px; flex: none; border-radius: 50%; background: #0d141d; color: var(--mut); font: 800 12px/20px system-ui; font-style: normal; text-align: center; }
 .rbui .los span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rbui .los.spare { flex: 0 1 25%; border-style: dashed; color: var(--mut); } /* Batch C2: a skill not in the loadout */
+.rbui .los.spare { flex: 0 0 calc(25% - 6px); border-style: dashed; color: var(--mut); } /* Batch C2: a skill not in the loadout */
+.rbui .los.empty { border-style: dashed; color: var(--mut); }
+.rbui .awh .mini { min-height: 28px; min-width: 0; padding: 0 12px; font-size: 12px; margin-left: 10px; vertical-align: middle; }
 .rbui .los.sel { border-color: var(--acc); box-shadow: 0 0 10px color-mix(in srgb, var(--acc) 45%, transparent); }
 .rbui .trk { display: flex; gap: 8px; }
 .rbui .stg { flex: 1; min-width: 0; background: #0f1620; border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 8px 8px; opacity: .72; }
@@ -246,6 +248,11 @@
 /* bottom +24 = the button's lower edge on the safe-area line (was +20: 4 px in the iPhone home-indicator zone) */
 .rbui .autob { right: calc(var(--sr) + 258px); bottom: calc(var(--sb) + 24px); width: 48px; height: 48px; border-radius: 50%; border: 2px solid var(--line); background: #0d141dd9; color: var(--mut); font: 800 12px/1 system-ui, sans-serif; letter-spacing: 0; cursor: pointer; padding: 0; transform: translate(50%, 50%); }
 .rbui .autob.on { border-color: var(--acc); color: var(--onacc); background: var(--acc); }
+/* skill pages: the swap button sits between Attack and Blink; .pgn = the page shown; the dot = a skill on the hidden page is ready */
+.rbui .swapb { display: none; right: calc(var(--sr) + 130px); bottom: calc(var(--sb) + 40px); width: 46px; height: 46px; border-radius: 50%; border: 2px solid var(--line); background: #0d141dd9; color: var(--tx); padding: 0; cursor: pointer; transform: translate(50%, 50%); touch-action: none; }
+.rbui .swapb.on { display: block; }
+.rbui .swapb .ico { position: absolute; left: 50%; top: 50%; margin: -13px 0 0 -12px; }
+.rbui .swapb .pgn { position: absolute; left: 50%; bottom: -3px; transform: translateX(-50%); min-width: 16px; background: var(--acc); color: var(--onacc); border-radius: 8px; font: 800 11px/15px system-ui, sans-serif; font-style: normal; text-align: center; pointer-events: none; }
 .rbui .ab.atk.locked { box-shadow: 0 0 0 4px #0d141d, 0 0 0 7px #ffcf4a, 0 0 16px #ffcf4a; }
 .rbui .ab.atk.locked:after { content: "LOCK"; position: absolute; bottom: -2px; left: 50%; transform: translateX(-50%); background: #ffcf4a; color: #1a0705; font: 800 11px/14px system-ui; padding: 0 5px; border-radius: 7px; }
 .rbui .mm { pointer-events: auto; }

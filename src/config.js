@@ -7,7 +7,190 @@ export const HERO = {
   baseHp: 100, hpPerLevel: 10,
   moveSpeed: 5.5,            // m/s
   attackRange: 2.6, attackArcDeg: 120,
+  comboResetS: 1.0,          // 3-hit combo (a hero with an attack3 clip): back to the first hit after this many s without a swing (counted from the end of the last swing)
   height: 2.47,              // model height incl. sword (for camera framing)
+};
+
+// Hero models (readiness step 4, approved by Jerico 2026-12-10). Look only: gameplay (speed, reach, timing, HERO.height for the camera) never reads this.
+// The game uses HERO_MODEL_DEFAULT (Switchleap 3 Mixamo); ?hero=<id> picks another one (experimental, ?hero=knight = the Knight). When a model fails to load, the game falls back to HERO_MODEL_FALLBACK (the Knight).
+//   url: GLB/glTF path from index.html. scale: uniform. recolor: 'crimsonEdge' = concept B recolor of the KayKit knight atlas (hero.js), null = textures as authored.
+//   materials: toonify input mode (fx/toon.js): 'legacy' = base colour + opacity only (look of the KayKit assets), 'gltf' = the step 5 material contract.
+//   hide / show: node names to hide or show. outline: inverted-hull width in metres.
+//   loadout (readiness step 6): slot -> EQUIPMENT_MODELS id shown by default (below). Optional anchor nodes 'tip' / 'blade_base' in a weapon drive
+//     the trail; else hero.js measures the blade. gearFromItems: equipped items pick the visuals through ITEM_VISUALS (experimental model only).
+//   outlineMask: { thinBones, factor } = the outline hull of vertices skinned to these bones is `factor` times as wide (hands and fingers: the hull
+//     is wider than the finger gaps). offhandIk: { upper, lower, end } = left arm bones; the end bone is pulled to the weapon's offhand point.
+//   anchors: role -> bone name, for attachments. clips: animation role -> clip name in the file.
+//   hitAt (optional; Mixamo model): { attack, attack2 } = fraction of the swing period at which the blade strikes in that role's clip. combat.js lands the damage
+//     there (rules.js swingHitAt); a model without it keeps SWING_HIT_AT 0.4 (combat/rules.js). The only key of this table that changes gameplay timing.
+//   clipSpeed (Mixamo model): role -> default playback speed of a one-shot clip that is longer than the game's lock for that action (the game plays these at
+//     speed 1). attack / attack2 are not listed: they follow the attack speed. Read by play() in hero.js (rules.js clipScale). A role not listed plays at 1.
+const KAYKIT_HERO_CLIPS = {
+  idle: '2H_Melee_Idle', run: 'Running_A', attack: '2H_Melee_Attack_Slice', attack2: '2H_Melee_Attack_Chop',
+  spin: '2H_Melee_Attack_Spin', buff: 'Spellcast_Raise', cast: 'Spellcast_Shoot', dash: 'Dodge_Forward', hit: 'Hit_A', death: 'Death_A',
+};
+const KAYKIT_ANCHORS = { handR: 'handslot.r', handL: 'handslot.l', head: 'head', chest: 'chest', hips: 'hips' };
+export const HERO_MODEL_DEFAULT = 'switchleap3m2m'; // 2026-12-12: the Mixamo Switchleap with the 3-hit combo (plan memory/plans/runeblade-skills-build1.md, step 2)
+export const HERO_MODEL_FALLBACK = 'knight'; // used when the default model (or ?hero=<id>) fails to load
+export const HERO_MODELS = {
+  knight: {
+    name: 'Knight (KayKit, concept B)', url: 'assets/kaykit/hero/Knight.glb', scale: 1, recolor: 'crimsonEdge', materials: 'legacy', outline: 0.018,
+    hide: ['1H_Sword_Offhand', 'Badge_Shield', 'Rectangle_Shield', 'Round_Shield', 'Spike_Shield', '1H_Sword'], show: ['Knight_Helmet', 'Knight_Cape'],
+    loadout: { weapon: 'kaykitGreatsword', helmet: 'kaykitHelmet', chest: 'kaykitCape' }, anchors: KAYKIT_ANCHORS, clips: KAYKIT_HERO_CLIPS,
+  },
+  // Codex delivery 2026-12-10 (art/switchleap/tripo-p2-v01/rigged/handoff.md): approved for initial integration only, not final look.
+  // The file stays in art/ (not copied into assets/, so the published game and its offline cache do not change). No weapon in the file:
+  // the KayKit 2-handed sword of Knight.glb (look-only scale 0.6, see EQUIPMENT_MODELS fit) is a placeholder.
+  switchleap: {
+    name: 'Switchleap v01 (experimental)', url: 'art/switchleap/tripo-p2-v01/rigged/switchleap-p2-v01-rigged.glb', scale: 1.45, recolor: null, materials: 'gltf', outline: 0.030,
+    hide: [], show: [],
+    loadout: { weapon: 'kaykitGreatsword' }, anchors: KAYKIT_ANCHORS, clips: KAYKIT_HERO_CLIPS,
+  },
+  // Switchleap v02 (Codex 2026-12-10, art/switchleap/tripo-p2-v02/handoff.md): the 49-joint rig (8 finger joints + HandPose_* clips). Experimental look
+  // pending Jerico's iPhone approval: scale 1.45 (idle 2.36 m, near HERO.height 2.47), outline 0.030 (object space: about 0.044 m in the world at
+  // this scale), ACES and the 2048 map kept. Hand poses and the left-arm IK run on this model only.
+  switchleap2: {
+    name: 'Switchleap v02 (experimental, hand rig)', url: 'art/switchleap/tripo-p2-v02/switchleap-p2-v02-rigged.glb', scale: 1.45, recolor: null, materials: 'gltf', outline: 0.030,
+    hide: [], show: [],
+    outlineMask: { thinBones: ['hand.l', 'hand.r', 'wrist.l', 'wrist.r', 'thumb.01.l', 'thumb.02.l', 'fingers.01.l', 'fingers.02.l', 'thumb.01.r', 'thumb.02.r', 'fingers.01.r', 'fingers.02.r'], factor: 0.3 },
+    offhandIk: { upper: 'upperarm.l', lower: 'lowerarm.l', end: 'handslot.l' },
+    loadout: { weapon: 'kaykitGreatsword' }, gearFromItems: true, anchors: KAYKIT_ANCHORS, clips: KAYKIT_HERO_CLIPS,
+  },
+  // Switchleap v02 + Trailmark (Codex 2026-12-10, art/weapons/trailmark/handoff.md): the same v02 body, atlas and rig in a variant file that adds the
+  // Trailmark_* clips (the weapon's `clips` pick them). Experimental (?hero=switchleap2tm). gearFromItems off: the item weapon visual would replace Trailmark.
+  // walk: [below, above] = the weapon's walk clip starts below `below` x HERO.moveSpeed and the run clip comes back above `above` (look only; no walk clip: run).
+  switchleap2tm: {
+    name: 'Switchleap v02 + Trailmark (experimental)', url: 'art/weapons/trailmark/switchleap-v02-trailmark.glb', scale: 1.45, recolor: null, materials: 'gltf', outline: 0.030,
+    hide: [], show: [],
+    outlineMask: { thinBones: ['hand.l', 'hand.r', 'wrist.l', 'wrist.r', 'thumb.01.l', 'thumb.02.l', 'fingers.01.l', 'fingers.02.l', 'thumb.01.r', 'thumb.02.r', 'fingers.01.r', 'fingers.02.r'], factor: 0.3 },
+    offhandIk: { upper: 'upperarm.l', lower: 'lowerarm.l', end: 'handslot.l' },
+    loadout: { weapon: 'trailmark' }, gearFromItems: false, anchors: KAYKIT_ANCHORS, clips: KAYKIT_HERO_CLIPS, walk: [0.55, 0.65],
+  },
+  // Switchleap v03 on the Mixamo rig + Mixamo clips + Trailmark (Way B, memory/plans/runeblade-mixamo-way-b.md; art/switchleap/tripo-v03/production/mixamo/
+  // handoff-mx.md). Experimental (?hero=switchleap3mx). 49 joints named mixamorig:* (GLTFLoader cleans the colon; findNode and the outline mask sanitize the
+  // names); the root node has scale 0.01 (joints in cm). handslot.r = Trailmark grip (fit identity), handslot.l = left palm. No HandPose_* clips: the fingers
+  // come from the clips (hand poses are off). The Mixamo clips hold the sword two-handed in every role, so the IK windows are the weapon's `ikFor` entry.
+  // The GLB clips are trimmed in build-mx.py (TRIM_FIXED; the trimmed clip starts at time 0, so three.js length = build report seconds). clipSpeed = trimmed clip
+  // seconds / the time the game keeps the hero busy or locked for the action, never below 1:
+  //   dash 1.60 s / 0.64 s (Blink Step: the move itself is 0.15 s, lockMove 0.2 s, invulnerable 0.35 s; 0.64 s is the shortest target that keeps the speed at 2.5) = 2.5
+  //   spin 1.30 s / 0.6 s (Rune Rupture: busyT 0.55, lockMove 0.6, swingT 0.6; the hit lands at 0.3 s, the strike in the clip is at 0.19 s game time) = 2.17
+  //   cast 1.30 s / 0.55 s (Rune Mend: only swingT 0.3, no lock; the target matches the FX fade; the blade plunge into the ground stays in the clip) = 2.36
+  //   buff 0.90 s / 0.5 s (Runeforge, Frenzy: swingT 0.3, no lock; the target matches the FX fade) = 1.8
+  //   hit 0.70 s vs the 0.667 s of the KayKit Hit_A it replaces = 1.05, kept at 1 (not listed).  death stays 1 (the clip holds its last pose).
+  // hitAt: blade strike of the trimmed attack clips / clip length: attack (0.63 - 0.10) / 0.95, attack2 (1.00 - 0.45) / 1.10.
+  switchleap3mx: {
+    name: 'Switchleap v03 Mixamo + Trailmark (experimental)', url: 'art/switchleap/tripo-v03/production/mixamo/switchleap-v03-mx.glb', scale: 1.45, recolor: null, materials: 'gltf', outline: 0.030,
+    hide: [], show: [],
+    outlineMask: { thinBones: ['mixamorig:LeftHand', 'mixamorig:LeftHandIndex1', 'mixamorig:LeftHandIndex2', 'mixamorig:LeftHandIndex3', 'mixamorig:LeftHandIndex4',
+      'mixamorig:LeftHandRing1', 'mixamorig:LeftHandRing2', 'mixamorig:LeftHandRing3', 'mixamorig:LeftHandRing4',
+      'mixamorig:LeftHandThumb1', 'mixamorig:LeftHandThumb2', 'mixamorig:LeftHandThumb3', 'mixamorig:LeftHandThumb4',
+      'mixamorig:RightHand', 'mixamorig:RightHandIndex1', 'mixamorig:RightHandIndex2', 'mixamorig:RightHandIndex3', 'mixamorig:RightHandIndex4',
+      'mixamorig:RightHandRing1', 'mixamorig:RightHandRing2', 'mixamorig:RightHandRing3', 'mixamorig:RightHandRing4',
+      'mixamorig:RightHandThumb1', 'mixamorig:RightHandThumb2', 'mixamorig:RightHandThumb3', 'mixamorig:RightHandThumb4'], factor: 0.3 },
+    offhandIk: { upper: 'mixamorig:LeftArm', lower: 'mixamorig:LeftForeArm', end: 'handslot.l' },
+    loadout: { weapon: 'trailmark' }, gearFromItems: false,
+    anchors: { handR: 'handslot.r', handL: 'handslot.l', head: 'mixamorig:Head', chest: 'mixamorig:Spine2', hips: 'mixamorig:Hips' },
+    clips: { idle: 'MX_Idle', walk: 'MX_Walk', run: 'MX_Run', attack: 'MX_Attack', attack2: 'MX_Attack2', spin: 'MX_Spin', cast: 'MX_Cast', buff: 'MX_Buff', dash: 'MX_Dash', hit: 'MX_Hit', death: 'MX_Death' },
+    clipSpeed: { dash: 2.5, spin: 2.17, cast: 2.36, buff: 1.8 },
+    hitAt: { attack: 0.53, attack2: 0.50 },
+    walk: [0.55, 0.65],
+  },
+};
+// Switchleap v03 with Mesh2Motion clips (CC0), experimental test (?hero=switchleap3m2m, art/switchleap/tripo-v03/production/mixamo/m2m-test/, plan memory/plans/runeblade-m2m-combo.md):
+// same mesh, rig and handslots as switchleap3mx. 3-hit normal attack A, B, C (M2M sword-regular-a, -b, -c = attack, attack2, attack3), M2M idle, cast (Slam), dash (SwordDash);
+// run = MX Great Sword Run (committed mx glb) played at locoSpeed.run; buff = MX_Raise (Runeforge: the sword raise of Great Sword Spell Casting, 0.10-1.00 s,
+// Jerico 2026-12-12), buff2 = M2M PowerBurst burst (Frenzy Sigil); spin, walk, hit, death = MX clips. attack / attack2 = sword-regular-a / -b + the follow-through
+// start of their -rec clip, stretched to 1.0 s (Jerico 2026-12-12: no frozen hold; m2m-test/make-m2m-glb.py CONCAT).
+// attackPerRole: each attack role has its own time scale (clip length x aps, min 0.8), so a swing lasts 1 / aps. hitAt = blade-tip speed peak / clip length
+// (m2m-test/tip-speed.py). clipSpeed = clip seconds / game lock as for switchleap3mx: cast 1.79 / 0.55, buff 0.9 (MX_Raise) / 0.5, buff2 1.2 / 0.5, dash 1.58 / 0.64, spin 1.3 / 0.6.
+HERO_MODELS.switchleap3m2m = {
+  ...HERO_MODELS.switchleap3mx, name: 'Switchleap v03 Mesh2Motion clips + Trailmark (experimental)', url: 'assets/hero/switchleap-v03-m2m.glb',
+  clips: { idle: 'M2M_Idle', walk: 'MX_Walk', run: 'MX_Run', attack: 'M2M_Attack', attack2: 'M2M_Attack2', attack3: 'M2M_Attack3', spin: 'MX_Spin', cast: 'M2M_Cast', buff: 'MX_Raise', buff2: 'M2M_Buff2', dash: 'M2M_Dash', hit: 'MX_Hit', death: 'MX_Death' },
+  clipSpeed: { dash: 2.47, spin: 2.17, cast: 3.26, buff: 1.8, buff2: 2.4 },
+  locoSpeed: { run: 1.3 }, attackPerRole: true,
+  comboHold: true, // a finished attack clip holds its last pose (no idle gap) and crossfades into the next swing; released after HERO.comboResetS or on movement (hero.js, holdStep)
+  hitAt: { attack: 0.25, attack2: 0.25, attack3: 0.39 },
+};
+
+// Readiness step 6 (approved by Jerico 2026-12-10): modular equipment. Look only. A catalogue entry is one visual for one slot:
+//   slot, parts[] (see below), hands { r, l } = pose of each hand while held ('grip' | 'relaxed' | 'open', HAND_POSES), release = hands that let go of the
+//   item during cast / buff (a two-handed weapon: ['l']), offhand = what the supporting hand takes on a two-handed weapon ({ node } | { point: [x, y, z] } |
+//   { segment: [[x, y, z], [x, y, z]] } = the usable part of the handle, in the part frame), dev (true: loads only with ?devgear, local tests),
+//   fit { <HERO_MODELS id>: { position, rotation, scale, parts: { <node>: {...} } } }. A visual is used for a hero only if `fit` has an entry for that
+//   hero (explicit `fit: { knight: {} }` = as modelled): no visual without a tuned size, else it is skipped with a console warning and the slot stays empty.
+//   part: url (glTF) + node (the node taken from it; none = the whole scene), fromBody (the node already exists in the hero model: it is shown / hidden, nothing
+//   is loaded), anchor (a role of the hero `anchors`, else a bone name), attach 'rigid' (child of the bone) or 'skinned' (the part's skin is bound to the hero
+//   bones by name), frame 'bone' (the node's own transform is in the bone frame: KayKit) or 'world' (authored world-aligned at the joint: PoC parts; the
+//   part is turned by the inverse of the bone's rest rotation), position / rotation (degrees) / scale = override of the node's own local transform (in the
+//   bone frame, before the hero scale), materials (toonify mode), recolor, emissive (emissiveIntensity), glow (false = no rune overlay on the blade).
+const KNIGHT_URL = 'assets/kaykit/hero/Knight.glb', POC_EQUIP = '../runeblade-poc/poc/assets/equip/'; // the PoC files are dev only (served from the Personal folder, like the Asset Lab)
+const KK = { url: KNIGHT_URL, fromBody: true, attach: 'rigid', frame: 'bone', materials: 'legacy', recolor: 'crimsonEdge' };
+const POC_ARMOR = { url: POC_EQUIP + 'armor.glb', attach: 'rigid', frame: 'world', materials: 'gltf', emissive: 1.5 };
+const POC_SCALE = { switchleap2: { scale: 1.3 } };
+export const EQUIPMENT_MODELS = {
+  // The 2H_Sword node of Knight.glb: node transform T [0, 0.0333, 0], R 180 deg about Y. Knight: as baked. v01: look-only scale 0.6. v02: Codex's tested grip,
+  // scale 0.6 and the node 0.096 above the right socket (the file has the handle centred in the palm there). The handle (thin part) is y -0.18..0.08 (0.23 m in
+  // the world at v02 scale, pommel below it, guard above): the right hand holds its lower end (y -0.16), the segment is the free part above it, inset by half a palm.
+  kaykitGreatsword: { name: 'KayKit greatsword', slot: 'weapon', hands: { r: 'grip', l: 'grip' }, release: ['l'], offhand: { segment: [[0, -0.08, 0], [0, 0.04, 0]] },
+    parts: [{ ...KK, node: '2H_Sword', anchor: 'handR' }],
+    fit: { knight: {}, switchleap: { scale: 0.6 }, switchleap2: { position: [0, 0.096, 0], scale: 0.6 }, switchleap2tm: { position: [0, 0.096, 0], scale: 0.6 } } },
+  // Trailmark (Codex 2026-12-10, art/weapons/trailmark/handoff.md): 1.998 m, blade +Y, grip_R at the origin = the right socket (fit at identity), grip_L, tip and
+  // blade_base child nodes (the trail). The segment = the handle part the left hand may take (both ends clear of the right hand and the guard).
+  // clips: hero role -> clip of the weapon's own move set (used where the hero file has it; other roles keep the model's clips: dash, hit, death).
+  // ik: role -> [after, before end] = the left-arm IK holds the handle only from `after` s to clip duration - `before end` s of the clip time (roles not
+  // listed: no IK; replaces HAND_POSES.ik.actions for this weapon). Shoulder carry in idle / walk / run: left hand relaxed, no IK.
+  // ikFor: { <HERO_MODELS id>: same shape as `ik` } = the windows for another hero model's own clips; used instead of `ik` for that model (rules.js ikWindowsFor).
+  // switchleap3mx: measured with art/switchleap/tripo-v03/production/mixamo/ik-windows-mx.py (left palm within 25 cm of the handle segment, result in
+  // ik-windows-mx.json): the (trimmed) Mixamo clips hold the sword two-handed the whole clip in 8 of 11 roles ([0, 0] = from the start to the end). run (Female Ninja Run, 2026-12-11: the left arm swings free, palm
+  // never within 25 cm, closest 56 cm), dash (palm near the handle only 1.43 .. 1.6 s of 1.6 s, played at 2.5x) and death (never) have no window.
+  trailmark: { name: 'Trailmark', slot: 'weapon', hands: { r: 'grip', l: 'grip' }, release: ['l'], offhand: { segment: [[0, 0.170, 0], [0, 0.343, 0]] }, glow: false,
+    parts: [{ url: 'assets/weapons/trailmark.glb', node: 'Trailmark', anchor: 'handR', attach: 'rigid', frame: 'bone', materials: 'gltf' }],
+    clips: { idle: 'Trailmark_Idle', walk: 'Trailmark_Walk', run: 'Trailmark_Run', attack: 'Trailmark_Slice', attack2: 'Trailmark_Chop', spin: 'Trailmark_Spin', cast: 'Trailmark_Cast', buff: 'Trailmark_Buff' },
+    ik: { attack: [0.23, 0.23], attack2: [0.23, 0.23], spin: [0.23, 0.23] },
+    // switchleap3m2m: same tool (m2m-test/ik-windows-m2m.json); the M2M idle, attack, attack2, attack3, buff2 and dash hold the sword one-handed (no or a short window), so those have none.
+    ikFor: { switchleap3mx: { idle: [0, 0], walk: [0, 0], attack: [0, 0], attack2: [0, 0], spin: [0, 0], cast: [0, 0], buff: [0, 0], hit: [0, 0] },
+      switchleap3m2m: { walk: [0, 0], run: [0, 0], spin: [0, 0], cast: [0, 0], buff: [0, 0], hit: [0, 0] } },
+    // switchleap3mx: katana size (Jerico 2026-12-11, picked from mixamo/katana-sizes/): 60 % length, 40 % width and thickness.
+    fit: { switchleap2tm: {}, switchleap3mx: { scale: [0.4, 0.6, 0.4] }, switchleap3m2m: { scale: [0.4, 0.6, 0.4] } } },
+  // PoC rune greatsword (dev): origin = guard base, blade +Y, handle y -0.25..-0.06, child nodes grip_L / tip / blade_base. Own runes: no overlay glow.
+  // v02: the node is moved up by 0.242 so the right hand holds the pommel end of the handle (y -0.22); the segment is the handle above it (inset by half a palm).
+  runeGreatsword: { name: 'Rune greatsword (PoC)', slot: 'weapon', dev: true, hands: { r: 'grip', l: 'grip' }, release: ['l'], offhand: { segment: [[0, -0.17, 0], [0, -0.08, 0]] }, glow: false,
+    parts: [{ url: POC_EQUIP + 'sword.glb', node: 'sword', anchor: 'handR', attach: 'rigid', frame: 'bone', materials: 'gltf', emissive: 1.5 }],
+    fit: { knight: { scale: 1.5 }, switchleap: { scale: 1.1 }, switchleap2: { position: [0, 0.242, 0], scale: 1.1 } } },
+  // One-handed sword; the left hand is free (relaxed, and it casts: HAND_POSES.order).
+  kaykitSword1H: { name: 'KayKit sword', slot: 'weapon', hands: { r: 'grip', l: 'relaxed' }, parts: [{ ...KK, node: '1H_Sword', anchor: 'handR' }],
+    fit: { knight: {}, switchleap: { scale: 0.6 }, switchleap2: { scale: 0.6 } } },
+  // Sword and shield: there is no shield slot, so the weapon visual brings the shield part. Both hands hold an item.
+  kaykitSwordShield: { name: 'KayKit sword and shield', slot: 'weapon', hands: { r: 'grip', l: 'grip' }, parts: [{ ...KK, node: '1H_Sword', anchor: 'handR' }, { ...KK, node: 'Round_Shield', anchor: 'handL' }],
+    fit: { knight: {}, switchleap2: { scale: 0.6, parts: { Round_Shield: { scale: 0.45 } } } } },
+  kaykitHelmet: { name: 'KayKit knight helmet', slot: 'helmet', parts: [{ ...KK, node: 'Knight_Helmet', anchor: 'head' }], fit: { knight: {} } },
+  kaykitCape: { name: 'KayKit knight cape', slot: 'chest', parts: [{ ...KK, node: 'Knight_Cape', anchor: 'chest' }], fit: { knight: {} } },
+  // PoC armor set (dev; armor.glb, authored for a 1.5 m VRM body, origin at the joint). Split by slot: chest (chest, pauldrons, belt, tabard), gloves, boots. There is no PoC helmet.
+  pocChest: { name: 'Rune plate (PoC)', slot: 'chest', dev: true, parts: [{ ...POC_ARMOR, node: 'armor_chest', anchor: 'chest' }, { ...POC_ARMOR, node: 'armor_pauldron_L', anchor: 'upperarm.l' },
+    { ...POC_ARMOR, node: 'armor_pauldron_R', anchor: 'upperarm.r' }, { ...POC_ARMOR, node: 'armor_belt', anchor: 'hips' }, { ...POC_ARMOR, node: 'armor_tabard', anchor: 'hips' }], fit: POC_SCALE },
+  pocGauntlets: { name: 'Rune gauntlets (PoC)', slot: 'gloves', dev: true, parts: [{ ...POC_ARMOR, node: 'armor_gauntlet_L', anchor: 'lowerarm.l' }, { ...POC_ARMOR, node: 'armor_gauntlet_R', anchor: 'lowerarm.r' }], fit: POC_SCALE },
+  pocGreaves: { name: 'Rune greaves (PoC)', slot: 'boots', dev: true, parts: [{ ...POC_ARMOR, node: 'armor_greave_L', anchor: 'lowerleg.l' }, { ...POC_ARMOR, node: 'armor_greave_R', anchor: 'lowerleg.r' }], fit: POC_SCALE },
+};
+// Item slot -> visual, for models with gearFromItems (the 5 visible slots; necklace, ring and charm have no model; Jerico decides the final set: decisions.md
+// 2026-12-10). A slot with no equipped item keeps the loadout visual; an equipped item with no usable visual leaves the slot empty. Candidates, first usable
+// wins: uniques[UNIQUES key], dev (only with ?devgear), default.
+export const ITEM_VISUALS = {
+  weapon: { default: 'kaykitGreatsword', uniques: { gravebrand: 'runeGreatsword' } },
+  helmet: { default: 'kaykitHelmet' },
+  chest: { default: 'kaykitCape', dev: 'pocChest' },
+  gloves: { dev: 'pocGauntlets' },
+  boots: { dev: 'pocGreaves' },
+};
+// Hand poses and the left-arm IK (src/hero/handpose.js, ik.js, rules.js handStates). Poses are the one-frame HandPose_* clips of the 49-joint rig, blended `blend` s.
+// actions: hero action role -> { all: state } or { open: true } = the first FREE hand in `order` opens (a hand holding an item keeps its grip unless the item
+// releases it); the Spellcast clips reach out with the right arm (measured). loose: the pose of a released hand. ik.actions: roles where the left hand is pulled
+// to the weapon's offhand target; reachMax: fraction of the full arm length the solver may use; loseAt: the IK fades out between reachMax and loseAt x the arm length.
+export const HAND_POSES = {
+  clips: { grip: 'HandPose_Grip', relaxed: 'HandPose_Relaxed', open: 'HandPose_Open' },
+  joints: { r: ['thumb.01.r', 'thumb.02.r', 'fingers.01.r', 'fingers.02.r'], l: ['thumb.01.l', 'thumb.02.l', 'fingers.01.l', 'fingers.02.l'] },
+  empty: 'relaxed', loose: 'relaxed', blend: 0.12, order: ['r', 'l'],
+  actions: { cast: { open: true }, buff: { open: true }, death: { all: 'relaxed' } },
+  ik: { actions: ['idle', 'run', 'attack', 'attack2', 'spin', 'dash', 'hit'], blend: 0.12, reachMax: 0.98, loseAt: 1.08 },
 };
 
 // Stat point multipliers (stats.js derive), the damage-reduction cap and the cooldown-reduction cap in percent.
@@ -40,15 +223,54 @@ export const PASSIVES = {
   crimsonEdge: { healPctOnCrit: 2, healPctOnHit: 1 },             // C3-12: a landed normal hit that does not crit heals 1 % max HP
 };
 
+// ---- SKILL REGISTRY (skill pages, build 1 step 3, 2026-12-12). SKILLS is the one list of skills: SKILL_IDS, SKILL_POOL, SKILL_STAGE, the cooldown objects,
+// the HUD buttons, the keys, the Skills panel picker and the save check all read it. Key order = SKILL_IDS order.
+// HOW TO ADD A SKILL (3 parts, nothing else to edit):
+//   1. config.js, here: an entry with the numbers and these fields:
+//        cd (s, required), name; unlock: { stage?, level? } (omit = open from the start; stage = awakening stage, level = hero level);
+//        kind: 'physical' | 'magic' | 'echo' (an 'echo' skill is greyed and not usable while no echo is called, unless needsCalled: false);
+//        icon (a key of P in src/ui/icons.js: add the path there), short (HUD caption), cost (HUD badge text, '' = none);
+//        optional: cdr: false (gear cooldown reduction does not apply), own: true (own button, not in the pool: Blink only).
+//   2. src/combat/rules.js: SKILL_CAN[id](st, echo, ups) -> bool (resources; the cooldown, the "equipped" rule and the echo rule are checked before it),
+//        SKILL_CAST[id](st, ups, maxHp, echo) -> { runesSpent, shield } (pay, set buffs and the cooldown), optional SKILL_AUTO[id](st, ups, near, echo) -> bool (AUTO casts it).
+//   3. src/combat.js: SKILL_FX[id](c, h) -> the moves, damage and effects after a successful cast (c = the cast result). Return true to skip the Whispering Runes heal.
+//   Then: put the id in DEFAULT_LOADOUT only if new saves must start with it (else it comes through the Skills panel); extend tests/balance.test.mjs (pool size) and tests/combat.test.mjs.
 export const SKILLS = {
-  runeforge: { name: 'Runeforge', runes: 2, cd: 20, duration: 10, atkBonus: 0.40, echoPct: 0.50 },
-  frenzy:    { name: 'Frenzy Sigil', runes: 3, cd: 30, duration: 8, critChance: 30, critDmg: 50, aps: 0.50 },
-  rupture:   { name: 'Rune Rupture', runesMin: 1, cd: 6, perRune: 0.90, range: 3.2, arcDeg: 140 }, // C3-4: MATK, 0.9 per Rune (was ATK, 0.6)
-  blink:     { name: 'Blink Step', cd: 5, distance: 6, invuln: 0.35 },
-  echoCall:  { name: 'Echo Call', cd: 3 },   // Batch C1: call / recall the active echoes (no Rune cost)
+  runeforge: { name: 'Runeforge', runes: 2, cd: 20, duration: 10, atkBonus: 0.40, echoPct: 0.50, unlock: {}, kind: 'physical', icon: 'forge', short: 'Forge', cost: '2' },
+  frenzy:    { name: 'Frenzy Sigil', runes: 3, cd: 30, duration: 8, critChance: 30, critDmg: 50, aps: 0.50, unlock: {}, kind: 'physical', icon: 'frenzy', short: 'Frenzy', cost: '3' },
+  rupture:   { name: 'Rune Rupture', runesMin: 1, cd: 6, perRune: 0.90, range: 3.2, arcDeg: 140, unlock: {}, kind: 'magic', icon: 'rupture', short: 'Rupture', cost: '1+' }, // C3-4: MATK, 0.9 per Rune (was ATK, 0.6)
+  blink:     { name: 'Blink Step', cd: 5, distance: 6, invuln: 0.35, unlock: {}, kind: 'physical', icon: 'blink', short: 'Blink', cost: '', own: true, cdr: false },
+  echoCall:  { name: 'Echo Call', cd: 3, unlock: { stage: 1 }, kind: 'echo', icon: 'echoCall', short: 'Echo', cost: '', needsCalled: false, cdr: false },   // Batch C1: call / recall the active echoes (no Rune cost)
   // Batch C2 (approved by Jerico 2026-12-09): Guardian heal. Heal over time in % of max HP (heal power applies) + a barrier (the larger barrier wins, no stacking).
-  runeMend:  { name: 'Rune Mend', runes: 2, cd: 25, healPct: 30, duration: 6, barrierPct: 10, barrierSec: 6, autoHpPct: 40 },
+  runeMend:  { name: 'Rune Mend', runes: 2, cd: 25, healPct: 30, duration: 6, barrierPct: 10, barrierSec: 6, autoHpPct: 40, unlock: { stage: 2 }, kind: 'magic', icon: 'runeMend', short: 'Mend', cost: '2' },
+  // ---- Skills build 1 steps 4 and 5 (Jerico 2026-12-12). One rune colour for every effect. Moves reuse the hero clips attack / attack2 / attack3 / spin / cast / buff / buff2 / dash.
+  // Physical = ATK x STR bonus, can miss (like Rune Trail); magic = MATK (never misses). mult = x ATK or x MATK per hit. Numbers are drafts, tuned by tools/skills-sim.mjs
+  // (damage per cooldown second next to Rupture, Frenzy and Runeforge). No Rune cost except Rune Nova (1+) and Rune Ward (1).
+  cycloneEdge: { name: 'Cyclone Edge', cd: 8, hits: 3, mult: 1.0, radius: 3, span: 0.9, unlock: { level: 3 }, kind: 'physical', icon: 'cyclone', short: 'Cyclone', cost: '' }, // spin clip, 360 degrees, 3 hits over span s
+  runeLunge:   { name: 'Rune Lunge', cd: 7, dist: 5, mult: 2.6, halfWidth: 1.2, dashSec: 0.2, unlock: { level: 5 }, kind: 'physical', icon: 'lunge', short: 'Lunge', cost: '' }, // dash clip, every enemy on the line once
+  fangCombo:   { name: 'Fang Combo', cd: 9, mults: [0.75, 0.75, 1.35], gap: 0.22, clipScale: 4, unlock: { level: 7 }, kind: 'physical', icon: 'fang', short: 'Fang', cost: '' }, // attack, attack2, attack3 in the normal-attack arc; the last hit always crits
+  backstep:    { name: 'Backstep', cd: 10, dist: 4, hopSec: 0.25, invuln: 0.3, nextMult: 1.5, nextSec: 2, unlock: { level: 9 }, kind: 'physical', icon: 'backstep', short: 'Back', cost: '' }, // dash clip, keeps facing; the next normal attack within nextSec deals x nextMult
+  skyfallLeap: { name: 'Skyfall Leap', cd: 12, range: 7, blind: 5, mult: 4.5, radius: 2.5, leapSec: 0.45, shake: 0.12, unlock: { level: 12 }, kind: 'physical', icon: 'leap', short: 'Leap', cost: '' }, // blind = jump distance with no enemy near
+  runeNova:    { name: 'Rune Nova', runesMin: 1, cd: 10, base: 0.5, perRune: 0.8, radius: 4, shake: 0.18, unlock: { level: 15 }, kind: 'magic', icon: 'nova', short: 'Nova', cost: '1+' }, // cast clip; MATK, spends all Runes like Rupture
+  runeWard:    { name: 'Rune Ward', runes: 1, cd: 24, barrierPct: 20, barrierSec: 6, autoHpPct: 70, unlock: { level: 10 }, kind: 'magic', icon: 'ward', short: 'Ward', cost: '1' }, // buff clip; the larger barrier wins
+  flameEdge:   { name: 'Flame Edge', cd: 18, duration: 12, burnSec: 3, unlock: { level: 16 }, kind: 'magic', icon: 'flame', short: 'Flame', cost: '' }, // buff2 clip; hero hits burn: UPGRADE_VALUES.glyphPct of the hit per second for burnSec s
+  frostGlyph:  { name: 'Frost Glyph', cd: 16, duration: 4, radius: 2.5, range: 6, unlock: { level: 22 }, kind: 'magic', icon: 'frost', short: 'Frost', cost: '' }, // cast clip; slow in MONSTER_STATUS
+  starfallSigil: { name: 'Starfall Sigil', cd: 18, delay: 1.0, mult: 5.5, radius: 3, range: 9, shake: 0.3, unlock: { level: 30 }, kind: 'magic', icon: 'starfall', short: 'Starfall', cost: '' }, // cast clip; marks the area, a rune meteor after delay s
+  // Echo skills (kind 'echo': greyed while no echo is called). mult on an echo = x that echo's hit (its stats.atk: MATK, Echo power and level are inside it); a hero hit = x MATK x (1 + Echo power).
+  echoCommand: { name: 'Echo Command', cd: 16, mult: 8, unlock: { stage: 1, level: 12 }, kind: 'echo', icon: 'command', short: 'Command', cost: '' }, // buff clip; every called echo strikes the target once
+  dreadMark:   { name: 'Dread Mark', cd: 18, duration: 6, echoMult: 2, range: 10, unlock: { stage: 1, level: 16 }, kind: 'echo', icon: 'mark', short: 'Mark', cost: '' }, // cast clip; echoes deal x echoMult to the marked enemy
+  soulHarvest: { name: 'Soul Harvest', cd: 18, radius: 5, mult: 3.0, healPct: 25, echoHealPct: 15, unlock: { stage: 1, level: 20 }, kind: 'echo', icon: 'soul', short: 'Harvest', cost: '' }, // cast clip; heal = % of the damage dealt (hero heal power applies; echoes heal the same share)
+  echoBurst:   { name: 'Echo Burst', cd: 24, radius: 3, mult: 7, unlock: { stage: 1, level: 24 }, kind: 'echo', icon: 'burst', short: 'Burst', cost: '' }, // cast clip; the weakest echo explodes (x MATK x Echo power) and goes into recovery
+  abyssGrasp:  { name: 'Abyss Grasp', cd: 22, radius: 4, range: 8, rootSec: 2, unlock: { stage: 1, level: 28 }, kind: 'echo', icon: 'grasp', short: 'Grasp', cost: '' }, // cast clip; root in MONSTER_STATUS
+  shadeSwap:   { name: 'Shade Swap', cd: 14, unlock: { stage: 1, level: 32 }, kind: 'echo', icon: 'swapEcho', short: 'Swap', cost: '' }, // dash clip; the hero and an echo change places
+  sovereignDomain: { name: 'Sovereign Domain', cd: 24, duration: 10, radius: 6, echoMult: 1.3, unlock: { stage: 1, level: 35 }, kind: 'echo', icon: 'domain', short: 'Domain', cost: '' }, // buff2 clip; the field follows the hero
+  riseAgain:   { name: 'Rise Again', cd: 60, unlock: { stage: 1, level: 38 }, kind: 'echo', icon: 'rise', short: 'Rise', cost: '' }, // buff clip; every downed echo is back at once
 };
+// Monster statuses of the new skills (monsters.js; cleared on death and respawn). slow: x move speed (bossMult for a boss); root: no movement, attacks stay (a boss is rooted
+// for rootBossFactor of the time); mark: set by Dread Mark (echoes deal x the mark's echoMult). Seconds come from the skill.
+export const MONSTER_STATUS = { slow: { mult: 0.6, bossMult: 0.8 }, root: { bossFactor: 0.5 } };
+// Page 2 auto-fill order (progress.autoFillSkills): open skills that were never offered before fill the empty page-2 slots in this order, then the rest in registry order.
+export const SKILL_FILL_ORDER = ['cycloneEdge', 'skyfallLeap', 'starfallSigil', 'echoCommand', 'runeWard', 'runeNova', 'fangCombo', 'runeLunge'];
 
 // Numbers that upgrades change (rules.js, stats.js, combat.js, hero.js). The texts in UPGRADES below must match.
 export const UPGRADE_VALUES = {
@@ -130,6 +352,23 @@ export const monsterXp = (lvl, boss) => Math.round((10 + 5 * lvl) * (boss ? 15 :
 export const MONSTER_RULES = { respawn: 15, activeRadius: 45, maxActive: 15, leash: 22, attackInterval: 1.6, telegraph: 0.5,
   bossInterval: 4, bossTelegraph: 0.8, orbSpeed: 6, respawnGuard: 6, returnRegen: 0.3 };
 
+// GLB monster models (readiness step 7, plan memory/plans/runeblade-monsters.md). A monster type uses one through `VIS[type].model` in monsters.js
+// (none does by default) or, for tests only, `?montest&monmodel=<type>:<key>`. Look only: radius, speed, hp and attacks stay in MONSTERS / VIS.
+//   url, animUrls: model GLB and extra GLBs whose clips are merged (tracks bind by bone name); paths relative to index.html, as HERO_MODELS.
+//   scale: size in the world; yaw: radians added so the model faces +z like the other monsters (0 = the file already faces +z); outline: hull width in model units.
+//   clips: role -> clip name. Required: idle, move, attack, death. Optional: combat (aggro idle, else idle), run (chase, else move), hit (none: the white flash only),
+//     attack2, skill (not used yet). The attack clip is stretched to the telegraph by monsters.js.
+//   speed: role -> extra timeScale (not the attack). Rules and checks: src/monsters/rules.js, tests/monster-models.test.mjs.
+export const MONSTER_MODELS = {
+  // Mesh2Motion stock fox (CC0), test fixture for the loader only, not a game creature. Measured: model 0.51 x 1.69 x 3.59 m, nose at +z (head bone z 0.97, tail tip -2.07),
+  // so yaw 0; scale 0.5 gives 0.85 m at the ears and 1.8 m nose to tail: knee height next to the 2.4 m hero. No hit clip.
+  m2mFoxTest: {
+    name: 'Mesh2Motion fox (test)', url: 'art/monsters/m2m-fox-test/source/model.glb', scale: 0.5, yaw: 0, outline: 0.04,
+    animUrls: ['idle', 'idle-alert', 'walk', 'run', 'bite', 'howl', 'death'].map(n => `art/monsters/m2m-fox-test/source/${n}.glb`),
+    clips: { idle: 'Idle', combat: 'Idle Alert', move: 'Walk', run: 'Run', attack: 'Bite', skill: 'Howl', death: 'Death' },
+  },
+};
+
 export const CAMERA = { pitch: 45, heroShareFar: 0.15, heroShareNear: 0.40, defaultT: 0.5 };
 
 // ---------------------------------------------------------------- equipment and loot (Batch B, approved by Jerico 2026-12-09)
@@ -204,6 +443,7 @@ export const ITEM_RULES = {
 // Loot tables per monster type. Missing fields come from `default`. slots = weights (a missing slot = 1).
 // items = item rolls per kill (default 1). Bosses: chance 1, 2 items, rarity = their own weights (Rare+ only),
 // unique = UNIQUES key (first kill always, then uniqueChance). Casual review 2026-12-09: normal chance 0.40, boss 2 items 60/30/10, repeat unique 0.5.
+// Boss theme slots weight 3 (D6, Jerico 2026-12-12; tests/d6-boss-sim.txt): about half the boss items come from the 2 theme slots.
 export const LOOT_TABLES = {
   default:       { chance: 0.40, items: 1, slots: {} },
   puffcap:       { slots: { charm: 1.5, necklace: 1.5 } },
@@ -213,9 +453,9 @@ export const LOOT_TABLES = {
   graveThrall:   { slots: { weapon: 1.5, gloves: 1.5 } },
   hexCaller:     { slots: { necklace: 2, charm: 1.5 } },
   boneGuard:     { slots: { helmet: 2, chest: 1.5 } },
-  mossback:      { chance: 1, items: 2, rarity: { rare: 60, epic: 30, legendary: 10 }, unique: 'mossheart', uniqueChance: 0.5 },
-  elderBarkling: { chance: 1, items: 2, rarity: { rare: 60, epic: 30, legendary: 10 }, unique: 'barkwhisper', uniqueChance: 0.5 },
-  graveKnight:   { chance: 1, items: 2, rarity: { rare: 60, epic: 30, legendary: 10 }, unique: 'gravebrand', uniqueChance: 0.5 },
+  mossback:      { chance: 1, items: 2, slots: { chest: 3, helmet: 3 }, rarity: { rare: 60, epic: 30, legendary: 10 }, unique: 'mossheart', uniqueChance: 0.5 },
+  elderBarkling: { chance: 1, items: 2, slots: { necklace: 3, ring: 3 }, rarity: { rare: 60, epic: 30, legendary: 10 }, unique: 'barkwhisper', uniqueChance: 0.5 },
+  graveKnight:   { chance: 1, items: 2, slots: { weapon: 3, gloves: 3 }, rarity: { rare: 60, epic: 30, legendary: 10 }, unique: 'gravebrand', uniqueChance: 0.5 },
 };
 // Area uniques: fixed stats, rebuilt from this table on load. passive = UNIQUE_PASSIVES key (Batch C2).
 export const UNIQUES = {
@@ -269,10 +509,11 @@ export const AWAKENING = [
 // Awakening Trial: a stronger Grave Knight echo, started from the Echoes panel (L40 + Rune Ascension), not in the camp.
 // Loot: the normal Grave Knight table at level 30 (no item level above 30 in C1).
 export const TRIAL = { name: 'Sovereign Echo', base: 'graveKnight', level: 40, hpMult: 1.0, atkMult: 0.85, campDist: 25, failDist: 40, lootLevel: 30 }; // casual: tuned by echo-sim
-export const SKILL_POOL = ['runeforge', 'frenzy', 'rupture', 'echoCall', 'runeMend']; // Batch C2: 5 skills, the loadout holds 4 of them; Blink stays on its own button
-export const LOADOUT_SIZE = 4;
-export const DEFAULT_LOADOUT = SKILL_POOL.slice(0, LOADOUT_SIZE); // C1 order; Rune Mend starts outside the loadout
-export const SKILL_STAGE = { echoCall: 1, runeMend: 2 }; // awakening stage that opens a skill (others: from the start). Rune Mend: Soul Awakening (D1)
+export const SKILL_POOL = Object.keys(SKILLS).filter(id => !SKILLS[id].own); // from the SKILLS registry (Batch C2: 5 skills); Blink stays on its own button
+export const LOADOUT_SIZE = 4;                // skills on one page
+export const DEFAULT_LOADOUT = ['runeforge', 'frenzy', 'rupture', 'echoCall']; // page 1 of a new save (the C1 skills); every other skill comes through the Skills panel
+export const SKILL_PAGE2_LEVEL = 20;          // hero level that opens skill page 2 (4 more equipped skills, swap button on the HUD)
+export const SKILL_STAGE = Object.fromEntries(SKILL_POOL.filter(id => SKILLS[id].unlock?.stage).map(id => [id, SKILLS[id].unlock.stage])); // awakening stage that opens a skill: { echoCall: 1, runeMend: 2 } (Rune Mend: Soul Awakening, D1)
 
 // ---------------------------------------------------------------- Batch C2 (approved by Jerico 2026-12-09)
 // Unique passives: only while the unique is equipped. Barriers use the hero shield: the larger barrier wins (no stacking).

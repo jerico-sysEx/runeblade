@@ -72,6 +72,25 @@ export function init(game) {
     extract: () => { hiss('bandpass', 2400, 500, 0.5, 0.14, 0, 0.1, 1.2); tone('sine', 1047, 1047, 0.4, 0.14, 0.15, 0.01); tone('sine', 1568, 1568, 0.45, 0.1, 0.25, 0.01); },
     awaken: () => { tone('sine', 110, 220, 1.2, 0.3, 0, 0.2); [523, 659, 784, 1047].forEach((f, i) => tone('triangle', f, f, 0.9, 0.12, 0.15 + i * 0.12, 0.02)); hiss('highpass', 3000, 6000, 0.8, 0.08, 0.3, 0.2); },
     bossSpawn: () => { tone('sine', 82, 38, 1.2, 0.5, 0, 0.1); tone('sawtooth', 110, 55, 1.0, 0.14, 0, 0.1); hiss('lowpass', 300, 80, 1.0, 0.3, 0, 0.1); },
+    // skills build 1 steps 4 and 5: the 'skill' event plays the skill id, composed from the sounds above
+    cycloneEdge: () => { hiss('bandpass', 600, 2800, 0.5, 0.2, 0, 0.05, 0.8); hiss('bandpass', 900, 3200, 0.4, 0.14, 0.3, 0.05, 0.8); },
+    runeLunge: () => { hiss('bandpass', 700, 3800, 0.22, 0.22, 0, 0.02, 1.2); tone('sawtooth', 160, 420, 0.2, 0.12); },
+    fangCombo: () => { for (let i = 0; i < 3; i++) hiss('bandpass', 700 + i * 300, 2600 + i * 500, 0.14, 0.17, i * 0.22, 0.02, 1); tone('square', 300, 140, 0.15, 0.14, 0.44); },
+    backstep: () => { hiss('bandpass', 3200, 800, 0.2, 0.18, 0, 0.02, 1.4); tone('sine', 880, 440, 0.18, 0.1); },
+    skyfallLeap: () => { hiss('bandpass', 400, 2400, 0.3, 0.16, 0, 0.1, 1); tone('sine', 120, 45, 0.5, 0.5, 0.42); hiss('lowpass', 1200, 150, 0.35, 0.3, 0.42); },
+    runeNova: () => { tone('sine', 90, 40, 0.6, 0.55); hiss('lowpass', 2000, 200, 0.5, 0.35); tone('triangle', 660, 1980, 0.4, 0.12, 0.02); },
+    runeWard: () => { tone('sine', 523, 784, 0.4, 0.14, 0, 0.03); tone('triangle', 784, 1047, 0.4, 0.1, 0.08, 0.03); },
+    flameEdge: () => { hiss('bandpass', 1000, 3600, 0.5, 0.18, 0, 0.08, 1.4); tone('sawtooth', 150, 300, 0.45, 0.1, 0, 0.05); },
+    frostGlyph: () => { tone('sine', 1760, 880, 0.5, 0.1); tone('triangle', 2349, 1175, 0.4, 0.07, 0.06); hiss('highpass', 3500, 7000, 0.3, 0.07); },
+    starfallSigil: () => { tone('sine', 880, 1320, 0.9, 0.08, 0, 0.3); tone('sine', 110, 40, 0.7, 0.6, 1.0); hiss('lowpass', 1600, 120, 0.6, 0.45, 1.0); },
+    echoCommand: () => { tone('sine', 440, 880, 0.3, 0.14, 0, 0.02); tone('triangle', 660, 1320, 0.3, 0.1, 0.05, 0.02); tone('sine', 990, 1980, 0.25, 0.08, 0.1, 0.02); },
+    dreadMark: () => { tone('square', 200, 100, 0.3, 0.12); tone('sine', 1480, 1480, 0.3, 0.08, 0.05); },
+    soulHarvest: () => { hiss('bandpass', 2400, 600, 0.6, 0.16, 0, 0.1, 1.2); tone('sine', 330, 660, 0.5, 0.12, 0.1, 0.05); },
+    echoBurst: () => { tone('sine', 100, 40, 0.5, 0.5); hiss('bandpass', 1500, 300, 0.4, 0.3); tone('triangle', 880, 440, 0.3, 0.1, 0.02); },
+    abyssGrasp: () => { tone('sawtooth', 70, 45, 0.7, 0.2, 0, 0.1); hiss('lowpass', 500, 120, 0.6, 0.25, 0, 0.1); },
+    shadeSwap: () => { hiss('bandpass', 600, 4000, 0.16, 0.18, 0, 0.02, 1.5); tone('sine', 700, 1400, 0.14, 0.12); tone('sine', 1400, 700, 0.14, 0.1, 0.12); },
+    sovereignDomain: () => { tone('sine', 110, 220, 0.9, 0.3, 0, 0.2); [523, 659, 784].forEach((f, i) => tone('triangle', f, f, 0.7, 0.1, 0.1 + i * 0.1, 0.02)); },
+    riseAgain: () => { [392, 523, 659, 784].forEach((f, i) => tone('sine', f, f, 0.4, 0.14, i * 0.09, 0.01)); hiss('highpass', 3000, 6000, 0.4, 0.07, 0.2, 0.1); },
   };
 
   function play(name) {

@@ -5,6 +5,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { createRupturePass } from './fx/rupture.js';
 import { game } from './game.js';
 import { createProgress } from './progress.js';
 import { createCamera } from './camera.js';
@@ -41,8 +42,10 @@ const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.55, 0.5, 0.82);
 composer.addPass(bloom);
+const rupturePass = createRupturePass(composer); // Rune Rupture impact frames (fx/rupture.js): disabled between casts, so it costs nothing
+composer.addPass(rupturePass);
 composer.addPass(new OutputPass());
-Object.assign(game, { scene, camera, renderer, composer, layer: document.getElementById('layer') });
+Object.assign(game, { scene, camera, renderer, composer, rupturePass, layer: document.getElementById('layer') });
 initSettings(game);
 
 // Graphics presets. pr = max pixel ratio, bloom = bloom resolution factor (0 = off, no composer), shadow = sun shadow map size (0 = off).
@@ -117,6 +120,19 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) autoP
 window.addEventListener('pagehide', autoPause);
 window.addEventListener('blur', autoPause);
 window.matchMedia('(orientation: portrait)').addEventListener?.('change', e => { if (e.matches) autoPause(); });
+// Graphics context loss (readiness step 3). iPhone Safari can drop the WebGL context (memory pressure, long time in the background).
+// three.js calls preventDefault and rebuilds its GL state on restore; geometries, textures and programs upload again on the next draw.
+// The game pauses (save flushed), skips drawing while lost, and on restore sets sizes and the shadow map again.
+let ctxLost = false, ctxTimer = 0;
+game.contextRestores = 0;
+canvas.addEventListener('webglcontextlost', () => {
+  ctxLost = game.contextLost = true; autoPause(); game.emit('contextLost', {});
+  ctxTimer = setTimeout(() => report('Graphics were reset by the system. If the screen stays black, close and open the game again.'), 5000);
+});
+canvas.addEventListener('webglcontextrestored', () => {
+  ctxLost = game.contextLost = false; clearTimeout(ctxTimer); game.contextRestores++;
+  applyGfx(); dirty = true; game.emit('contextRestored', {});
+});
 game.resume = () => { game.paused = false; game.autoPaused = false; game.input.attackHeld = false; game.emit('resume', {}); };
 
 // Service worker: a new version waits until the player taps "Update ready" (ui/overlay.js), then the page reloads once.
@@ -138,16 +154,52 @@ if (PERF) {
   perfEl.style.cssText = 'position:fixed;top:2px;left:50%;transform:translateX(-50%);z-index:95;pointer-events:none;background:#000a;color:#9fe;font:11px/1.35 monospace;padding:2px 8px;border-radius:6px;white-space:pre;text-align:center';
   document.body.appendChild(perfEl);
 }
+// Resource counters (readiness step 3). "measured" = read from the renderer or the browser. "est" = computed from sizes in bytes:
+// no browser API reports GPU memory, and drivers pad and compress, so est is a guide, not a reading. jsHeapMB is Chromium only (null on Safari).
+const TEX_KEYS = ['map', 'emissiveMap', 'aoMap', 'normalMap', 'alphaMap', 'gradientMap', 'lightMap', 'bumpMap'];
+const est = { t: -1e9, textureMB: 0, geometryMB: 0, renderTargetMB: 0 };
+function texBytes(t) {
+  const im = t.image, w = im?.width || 0, h = im?.height || 0;
+  const mip = t.generateMipmaps && t.minFilter !== THREE.NearestFilter && t.minFilter !== THREE.LinearFilter ? 4 / 3 : 1;
+  return w * h * (t.isDataTexture && t.format === THREE.RedFormat ? 1 : 4) * mip;
+}
+function estimateMemory(now) {
+  if (now - est.t < 2000) return est; // a scene walk every 2 s, not every frame
+  est.t = now;
+  const texs = new Set(), geos = new Set(); let geo = 0, rt = 0;
+  scene.traverse(o => {
+    if (o.geometry && !geos.has(o.geometry)) { geos.add(o.geometry); for (const a of Object.values(o.geometry.attributes)) geo += a.array.byteLength; geo += o.geometry.index?.array.byteLength || 0; }
+    if (o.isInstancedMesh) geo += o.instanceMatrix.array.byteLength + (o.instanceColor?.array.byteLength || 0);
+    if (o.isSkinnedMesh) geo += o.skeleton.bones.length * 64; // bone matrices
+    for (const m of o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : []) for (const k of TEX_KEYS) if (m[k]?.isTexture) texs.add(m[k]);
+    if (o.isLight && o.castShadow && o.shadow?.map) rt += o.shadow.map.width * o.shadow.map.height * 4;
+  });
+  let tex = 0; const srcs = new Set(); for (const t of texs) { if (srcs.has(t.source)) continue; srcs.add(t.source); tex += texBytes(t); } // three shares one upload per source
+  rt += 2 * composer.renderTarget1.width * composer.renderTarget1.height * 8; // 2 half-float RGBA targets; bloom mips not counted
+  est.textureMB = tex / 1048576; est.geometryMB = geo / 1048576; est.renderTargetMB = rt / 1048576;
+  return est;
+}
+game.perfStats = () => {
+  const i = renderer.info, e = estimateMemory(performance.now()), heap = performance.memory?.usedJSHeapSize;
+  return {
+    measured: { calls: i.render.calls, triangles: i.render.triangles, geometries: i.memory.geometries, textures: i.memory.textures, programs: i.programs?.length ?? 0, jsHeapMB: heap ? +(heap / 1048576).toFixed(1) : null },
+    estimated: { textureMB: +e.textureMB.toFixed(1), geometryMB: +e.geometryMB.toFixed(1), renderTargetMB: +e.renderTargetMB.toFixed(1) },
+    gfx: { level: gfx.level, pr: gfx.pr, w: gfx.w, h: gfx.h }, contextRestores: game.contextRestores,
+  };
+};
 function perfTick(now, work) {
   pf.n++; pf.work += work;
   if (!pf.t) pf.t = now;
   if (now - pf.t < 500) return;
+  const s = game.perfStats(), m = s.measured, e = s.estimated;
   const i = renderer.info.render, ms = game.monsters, el = now - pf.t;
   let act = 0; for (let k = 0; k < ms.length; k++) if (ms[k].alive && ms[k].obj) act++;
   const al = game.allies?.list || []; let ech = 0; for (let k = 0; k < al.length; k++) if (al[k].rig) ech++; // echoes with a rig
   perfEl.textContent = `${(pf.n * 1000 / el).toFixed(0)} fps  ${(el / pf.n).toFixed(1)} ms  cpu ${(pf.work / pf.n).toFixed(1)} ms\n` +
     `calls ${i.calls}  tris ${(i.triangles / 1000).toFixed(0)}k  mon ${act}${al.length ? '  echo ' + ech + '/' + al.length : ''}${game.fxCount !== undefined ? '  fx ' + game.fxCount : ''}\n` +
-    `${game.settings.quality}${game.settings.quality === 'auto' ? '>' + gfx.level : ''}  pr ${gfx.pr}  cap ${game.settings.fpsCap}`;
+    `${game.settings.quality}${game.settings.quality === 'auto' ? '>' + gfx.level : ''}  pr ${gfx.pr}  cap ${game.settings.fpsCap}\n` +
+    `geo ${m.geometries}  tex ${m.textures}  prog ${m.programs}  heap ${m.jsHeapMB ?? 'n/a'}${m.jsHeapMB ? ' MB' : ''}${game.contextRestores ? '  ctx ' + game.contextRestores : ''}\n` +
+    `est MB: tex ${e.textureMB}  geo ${e.geometryMB}  rt ${e.renderTargetMB}`;
   pf.t = now; pf.n = 0; pf.work = 0;
 }
 
@@ -188,6 +240,7 @@ function frame() {
   if (paused && !dirty && !firstP && !moved && t0 - lastDraw < 500) return;
   dirty = false; lastDraw = t0;
   renderer.info.reset();
+  if (ctxLost) return; // nothing to draw into until the context is restored
   try { composer.render(); } catch (err) { fail('render', err); }
   if (perfEl) perfTick(t0, performance.now() - t0);
   if (paused || document.hidden) auto.t0 = 0;

@@ -1,6 +1,6 @@
 // Touch (floating joystick, Attack hold / double-tap lock, skill buttons) and keyboard. Writes game.input.
 const SKILL_KEYS = { KeyK: 'blink' };
-const SLOT_KEYS = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3 }; // keys 1-4 = the skill slots (ui.skillIds, from progress.loadout())
+const SLOT_KEYS = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3 }; // keys 1-4 = the skill slots of the shown page (ui.skillIds); Tab swaps the page
 const MOVE_KEYS = { KeyW: [0, -1], ArrowUp: [0, -1], KeyS: [0, 1], ArrowDown: [0, 1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
 const DEAD = 0.12, RADIUS = 46, DOUBLE_MS = 350;
 
@@ -92,6 +92,7 @@ export function createInput(game, root, hudEl, ui, ctl) {
     else if (c === 'KeyJ' || c === 'Space') { keyAttack = true; e.preventDefault(); apply(); }
     else if (c === 'KeyL') { if (!e.repeat) { input.attackLocked = !input.attackLocked; apply(); } e.preventDefault(); }
     else if (SKILL_KEYS[c]) { if (!e.repeat) input.pressed.add(SKILL_KEYS[c]); e.preventDefault(); }
+    else if (c === 'Tab') { if (!e.repeat) ui.swapPage?.(); e.preventDefault(); }
     else if (c in SLOT_KEYS) { const id = ui.skillIds?.[SLOT_KEYS[c]]; if (id && !e.repeat) input.pressed.add(id); e.preventDefault(); }
   });
   window.addEventListener('keyup', e => {

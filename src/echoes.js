@@ -42,13 +42,20 @@ function sync() { syncT = 1; G.allies?.sync?.(specs()); }
 
 /* ---------------------------- kills: boss record, extraction, echo XP ---------------------------- */
 
+// Auto-fill free Echo slots (progress.autoFillEchoes); the UI toasts 'echoAutoFilled'. Not in ?echotest.
+function fillEchoes() {
+  const added = TEST ? [] : prog()?.autoFillEchoes?.() ?? [];
+  if (added.length) G.emit('echoAutoFilled', { types: added });
+}
+
 function onKill(e) {
   const m = e?.monster, p = prog(); if (!m?.type || !p?.addEcho || TEST) return;
-  if (m.boss && !m.trial) p.markBossKill(m.type); // the trial boss is not a Grave Knight kill
+  if (m.boss && !m.trial) { p.markBossKill(m.type); fillEchoes(); } // the trial boss is not a Grave Knight kill
   if (echoRole(m.type) && Math.random() < extractChance(m)) {
     const r = p.addEcho(m.type), lv = p.echo(m.type)?.level ?? 1;
     if (m.pos) ritual(m.pos.x, m.pos.z, m.boss);
     G.emit('echoExtracted', { type: m.type, isNew: r.isNew, level: lv, levels: r.levels, unlocked: p.stage() >= 1 });
+    fillEchoes();
   }
   const xp = m.boss ? ER.bossKillXp : ER.killXp;
   for (const type of p.activeEchoes()) if (p.addEchoXp(type, xp)) G.emit('echoLevel', { type, level: p.echo(type)?.level ?? 1 });
@@ -124,6 +131,7 @@ export async function init(game) {
 
   game.on('kill', onKill);
   game.on('echoCall', onEchoCall);
+  game.on('levelup', fillEchoes);
   game.on('echoes', sync);
   game.on('awakening', sync);
   game.on('trialEnd', e => {
@@ -132,6 +140,7 @@ export async function init(game) {
   });
   game.on('ready', () => {
     if (TEST) { testCalled = true; window.__game = game; }
+    fillEchoes(); // old saves: fill empty slots once
     sync(); // echoes stay called across reloads (progress.echoesCalled)
   });
 }

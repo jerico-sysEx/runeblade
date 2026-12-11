@@ -1,11 +1,15 @@
-// Hero: "Crimson Edge" knight (concept B). Movement, animation state machine, blade rune glow, dust, blob shadow.
+// Hero: model from HERO_MODELS (config.js; default HERO_MODEL_DEFAULT = Switchleap 3 Mixamo, fallback the "Crimson Edge" knight, concept B). Movement, animation state machine, blade rune glow, dust, blob shadow.
 // Contract: game.hero (see CONTRACT.md). Talks to other modules only through game; every other module is optional.
 import * as THREE from 'three';
-import { HERO, COMBAT_RULES, UPGRADE_VALUES } from './config.js';
+import { HERO, COMBAT_RULES, UPGRADE_VALUES, HERO_MODELS, HERO_MODEL_DEFAULT, HERO_MODEL_FALLBACK, EQUIPMENT_MODELS, ITEM_VISUALS, HAND_POSES } from './config.js';
 import { loadModel } from './fx/load.js';
 import { toonify, setVisible, glowSprite, glowTexture } from './fx/toon.js';
+import { findNode } from './hero/nodes.js';
+import { createEquipment } from './hero/equipment.js';
+import { createHandPoses } from './hero/handpose.js';
+import { createOffhandIk } from './hero/ik.js';
+import { resolveGear, handStates, ikWanted, ikWindowsFor, clipScale, holdStep } from './hero/rules.js';
 
-const MODEL = 'assets/kaykit/hero/Knight.glb';
 const RUNE = 0xff3a22, RUNE2 = 0xffc23d, OUTLINE = 0x08060a; // concept B
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
@@ -64,6 +68,28 @@ function recolorAtlas(tex) {
   return t;
 }
 
+const RECOLORS = { crimsonEdge: recolorAtlas };
+// Recolor every texture map under root once (a model that shares one atlas recolors it once, as before step 4).
+function recolorMaps(root, kind) {
+  const fn = RECOLORS[kind]; if (!fn) { console.warn('hero: unknown recolor', kind); return; }
+  const done = new Map();
+  root.traverse(o => {
+    if (!o.isMesh || !o.material.map) return;
+    const src = o.material.map; if (!done.has(src)) done.set(src, fn(src));
+    o.material = o.material.clone(); o.material.map = done.get(src);
+  });
+}
+// Build one hero model from its HERO_MODELS entry: load, recolor, toon materials, visibility, scale. The weapon and the gear come from hero/equipment.js.
+async function buildModel(cfg) {
+  const { scene: body, animations } = await loadModel(cfg.url);
+  if (cfg.recolor) recolorMaps(body, cfg.recolor);
+  toonify(body, { outline: cfg.outline, outlineColor: OUTLINE, inputs: cfg.materials, outlineMask: cfg.outlineMask });
+  for (const n of cfg.hide || []) setVisible(body, n, false);
+  for (const n of cfg.show || []) setVisible(body, n, true);
+  if (cfg.scale && cfg.scale !== 1) body.scale.multiplyScalar(cfg.scale);
+  return { body, animations };
+}
+
 // Rune strip + rune marks + halo/tip sprites on the sword mesh (port of concepts/hero.js addBladeGlow).
 function addBladeGlow(sword) {
   const g = sword.geometry; g.computeBoundingBox();
@@ -86,10 +112,10 @@ function addBladeGlow(sword) {
   const startAxis = mn[ax] + s[ax] * ((guard + (dir > 0 ? 1.6 : -0.6)) / N), endAxis = dir > 0 ? mn[ax] + s[ax] : mn[ax];
   const len = Math.abs(endAxis - startAxis);
   const base = new THREE.Color(RUNE), base2 = new THREE.Color(RUNE2);
-  const mats = [];
+  const mats = [], made = []; // made: every object the glow adds (removed and disposed with it)
   const box = (along, length, wid, thick, color) => {
     const m = new THREE.MeshBasicMaterial({ color: color.clone() }); m.userData.base = color; mats.push(m);
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m); made.push(mesh);
     const sc = [1, 1, 1], p = [0, 0, 0]; sc[ax] = length; sc[wAx] = wid; sc[tAx] = thick;
     p[ax] = startAxis + dir * along; p[wAx] = wc; p[tAx] = tc;
     mesh.scale.set(...sc); mesh.position.set(...p); mesh.castShadow = false; sword.add(mesh); return mesh;
@@ -97,23 +123,21 @@ function addBladeGlow(sword) {
   box(len * 0.5, len * 0.78, bw * 0.26, bt * 1.45, base);
   for (const f of [0.14, 0.34, 0.54, 0.74, 0.92]) box(len * f, len * 0.045, bw * 0.62, bt * 1.6, base2);
   const halo = glowSprite(RUNE, len * 0.3); const hp = [0, 0, 0]; hp[ax] = startAxis + dir * len * 0.6; hp[wAx] = wc; hp[tAx] = tc;
-  halo.position.set(...hp); sword.add(halo);
-  const bp = new THREE.Object3D(), bpp = [0, 0, 0]; bpp[ax] = startAxis + dir * len * 0.1; bpp[wAx] = wc; bpp[tAx] = tc; bp.position.set(...bpp); sword.add(bp); // weapon trail base point
-  const tip = glowSprite(RUNE2, len * 0.16); const tp = [0, 0, 0]; tp[ax] = endAxis; tp[wAx] = wc; tp[tAx] = tc; tip.position.set(...tp); sword.add(tip);
+  halo.position.set(...hp); sword.add(halo); made.push(halo);
+  const bp = new THREE.Object3D(), bpp = [0, 0, 0]; bpp[ax] = startAxis + dir * len * 0.1; bpp[wAx] = wc; bpp[tAx] = tc; bp.position.set(...bpp); sword.add(bp); made.push(bp); // weapon trail base point
+  const tip = glowSprite(RUNE2, len * 0.16); const tp = [0, 0, 0]; tp[ax] = endAxis; tp[wAx] = wc; tp[tAx] = tc; tip.position.set(...tp); sword.add(tip); made.push(tip);
   const fn = (level, t) => {
     const pulse = 0.85 + 0.15 * Math.sin(t * 4);
     for (const m of mats) m.color.copy(m.userData.base).multiplyScalar((1.2 + 2.4 * level) * pulse);
     halo.material.opacity = 0.1 + 0.15 * level; tip.material.opacity = 0.25 + 0.25 * level;
   };
   fn.tip = tip; fn.base = bp;
+  fn.dispose = () => { for (const o of made) { o.removeFromParent(); if (o.isMesh) o.geometry.dispose(); o.material?.dispose(); } };
   return fn;
 }
 
-const CLIPS = {
-  idle: '2H_Melee_Idle', run: 'Running_A', attack: '2H_Melee_Attack_Slice', attack2: '2H_Melee_Attack_Chop',
-  spin: '2H_Melee_Attack_Spin', buff: 'Spellcast_Raise', cast: 'Spellcast_Shoot', dash: 'Dodge_Forward', hit: 'Hit_A', death: 'Death_A',
-};
-const LOCO = { idle: 1, run: 1 };
+const LOCO = { idle: 1, walk: 1, run: 1 };
+const ATTACK_ROLES = { attack: 1, attack2: 1, attack3: 1 };
 const angDiff = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
 export async function init(game) {
@@ -122,17 +146,19 @@ export async function init(game) {
   const camp = game.world?.camp || { x: 0, z: 0 };
   const groundAt = (x, z) => game.world?.heightAt?.(x, z) ?? 0;
 
-  // ---- model ----
-  const { scene: knight, animations } = await loadModel(MODEL);
-  let atlas; knight.traverse(o => { if (o.isMesh && !atlas) atlas = o.material.map; });
-  const tex = recolorAtlas(atlas);
-  knight.traverse(o => { if (o.isMesh && o.material.map) { o.material = o.material.clone(); o.material.map = tex; } });
-  toonify(knight, { outline: 0.018, outlineColor: OUTLINE });
-  for (const n of ['1H_Sword_Offhand', 'Badge_Shield', 'Rectangle_Shield', 'Round_Shield', 'Spike_Shield', '1H_Sword']) setVisible(knight, n, false);
-  setVisible(knight, 'Knight_Helmet', true); setVisible(knight, 'Knight_Cape', true);
-  const glow = addBladeGlow(knight.getObjectByName('2H_Sword'));
+  // ---- model (HERO_MODELS in config.js; ?hero=<id> picks another one; a failed model falls back to HERO_MODEL_FALLBACK) ----
+  const want = new URLSearchParams(location.search).get('hero');
+  let modelId = want && HERO_MODELS[want] ? want : HERO_MODEL_DEFAULT, built;
+  if (want && !HERO_MODELS[want]) console.warn(`hero: unknown model "${want}", using ${HERO_MODEL_DEFAULT}`);
+  try { built = await buildModel(HERO_MODELS[modelId]); }
+  catch (e) {
+    if (modelId === HERO_MODEL_FALLBACK) throw e;
+    console.warn(`hero: model "${modelId}" failed (${e.message}), using ${HERO_MODEL_FALLBACK}`);
+    modelId = HERO_MODEL_FALLBACK; built = await buildModel(HERO_MODELS[modelId]);
+  }
+  const cfg = HERO_MODELS[modelId], { body, animations } = built;
 
-  const obj = new THREE.Group(); obj.name = 'hero'; obj.add(knight);
+  const obj = new THREE.Group(); obj.name = 'hero'; obj.add(body);
   const pos = obj.position;
   const saved = game.progress?.pos;
   const start = saved && !game.world?.blocked?.(saved.x, saved.z, 0.6) ? saved : camp;
@@ -152,18 +178,44 @@ export async function init(game) {
   }
   let dustT = 0, puffI = 0;
 
+  // ---- equipment (hero/equipment.js): the weapon and the gear visuals; ?gear=slot:id,... is a dev override ----
+  const wq = new URLSearchParams(location.search), gearItems = () => game.progress?.equipped?.() || {}, devgear = wq.has('devgear'); // ?devgear: dev-only visuals (PoC files, local tests)
+  const resolve = () => resolveGear({ catalogue: EQUIPMENT_MODELS, heroId: modelId, devgear, loadout: cfg.loadout, fromItems: !!cfg.gearFromItems, items: gearItems(), itemVisuals: ITEM_VISUALS, gear: wq.get('gear') });
+  let wrig = null, tipFn, baseFn, bindClips = null; // bindClips: set with the mixer (below); wrig = { glow, tip, base, offhand } of the current weapon; tipFn / baseFn = hero.bladeTip / bladeBase
+  const eq = createEquipment({ body, modelId, cfg, catalogue: EQUIPMENT_MODELS, recolor: recolorMaps, outlineColor: OUTLINE, makeGlow: addBladeGlow, devgear,
+    onChange(slot) { // the weapon changed: the trail, the glow and the offhand point follow it
+      if (slot !== 'weapon') return;
+      wrig = eq.weapon();
+      tipFn = wrig?.tip ? (out = new THREE.Vector3()) => wrig.tip.getWorldPosition(out) : undefined; // no weapon: no trail
+      baseFn = wrig?.base ? (out = new THREE.Vector3()) => wrig.base.getWorldPosition(out) : undefined;
+      bindClips?.(); // a weapon with its own move set (Trailmark) changes the clip map
+    } });
+  const gear0 = resolve(); for (const w of gear0.warnings) console.warn('hero: ' + w);
+  eq.setHidden('helmet', game.settings?.helmetVisible === false); // the helmet option (settings.js helmetVisible)
+  await eq.set(gear0.slots);
+  const dflt = resolveGear({ catalogue: EQUIPMENT_MODELS, heroId: modelId, devgear, loadout: cfg.loadout }).slots; // a visual that failed to load (a dev-only PoC file on the published game): the loadout's one
+  for (const [s, id] of Object.entries(gear0.slots)) if (id && !eq.gear()[s] && dflt[s] && dflt[s] !== id) await eq.equip(s, dflt[s]);
+
   // ---- animation ----
-  const mixer = new THREE.AnimationMixer(knight);
+  const mixer = new THREE.AnimationMixer(body);
   const actions = {};
-  for (const [k, n] of Object.entries(CLIPS)) {
-    const clip = THREE.AnimationClip.findByName(animations, n);
-    if (!clip) { console.warn('hero: no clip', n); continue; }
-    actions[k] = mixer.clipAction(clip);
-  }
-  let current = null, curName = '', baseName = 'idle', onDone = null, atkScale = 1;
+  let current = null, curName = '', baseName = 'idle', onDone = null, atkScale = 1, atkScales = {}, holdT = 0, lastAps = 1; // atkScales: per-role swing scale (cfg.attackPerRole models only)
+  // role -> action: the weapon's own clips (EQUIPMENT_MODELS clips) where the file has them, else the model's clips. On a weapon swap a looping role
+  // crossfades to its new clip; a one-shot clip runs to its end.
+  bindClips = () => {
+    const wc = eq.entry('weapon')?.clips || {};
+    for (const k of new Set([...Object.keys(cfg.clips), ...Object.keys(wc)])) {
+      const clip = [wc[k], cfg.clips[k]].filter(Boolean).map(n => THREE.AnimationClip.findByName(animations, n)).find(Boolean);
+      if (clip) actions[k] = mixer.clipAction(clip); else { delete actions[k]; if (cfg.clips[k]) console.warn('hero: no clip', cfg.clips[k]); }
+    }
+    if (baseName === 'walk' && !actions.walk) baseName = 'run';
+    if (LOCO[curName] && actions[curName] !== current) play(actions[curName] ? curName : baseName);
+  };
+  bindClips();
   const clipDur = n => actions[n]?.getClip().duration || 1;
 
   function play(name, { once, timeScale, onDone: cb } = {}) {
+    holdT = 0; // any new clip ends an attack hold (cfg.comboHold)
     if (name === 'death' && hero.alive) { die(); return; }
     const a = actions[name]; if (!a) return;
     const loop = LOCO[name] ? !once : false;
@@ -174,30 +226,40 @@ export async function init(game) {
     a.reset();
     a.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
     a.clampWhenFinished = !loop;
-    a.timeScale = timeScale ?? ((name === 'attack' || name === 'attack2') ? atkScale : 1);
+    a.timeScale = timeScale ?? (cfg.attackPerRole ? atkScales[name] : undefined) ?? clipScale(name, atkScale, cfg.clipSpeed);
     if (current && current !== a) a.crossFadeFrom(current, name === 'death' ? 0.1 : 0.12, false);
     a.play();
     current = a; curName = name; onDone = cb || null;
+    if (cfg.comboHold && ATTACK_ROLES[name]) holdT = 1 / lastAps + HERO.comboResetS; // the combo window: same time as combat's combo reset
   }
   mixer.addEventListener('finished', e => {
     if (e.action !== current || curName === 'death') return;
     const cb = onDone; onDone = null;
     cb?.();
+    if (cfg.comboHold && ATTACK_ROLES[curName]) return; // comboHold: keep the last pose of the attack; the frame loop releases it
     if (e.action === current) play(baseName); // callback may already have started another clip
   });
 
   // ---- hero object ----
   const hero = {
     obj, pos, facing: 0, hp: game.stats?.maxHp ?? HERO.baseHp, radius: 0.6, alive: true, invulnerable: false,
-    play,
+    play, hasClip: r => !!actions[r], // does the model have a clip for this role (combat: attack3, buff2)
     attackTimeScale(aps) {
+      lastAps = aps;
       const d = Math.max(clipDur('attack'), 0.01);
       atkScale = Math.max(0.8, d * aps);
       if ((curName === 'attack' || curName === 'attack2') && current) current.timeScale = atkScale;
+      if (cfg.attackPerRole) { // one scale per attack role: its clip length x aps (a swing lasts 1 / aps)
+        for (const r of ['attack', 'attack2', 'attack3']) if (actions[r]) atkScales[r] = Math.max(0.8, clipDur(r) * aps);
+        if (atkScales[curName] && current) current.timeScale = atkScales[curName];
+      }
       return atkScale;
     },
-    bladeTip(out = new THREE.Vector3()) { return glow.tip.getWorldPosition(out); },
-    bladeBase(out = new THREE.Vector3()) { return glow.base.getWorldPosition(out); },
+    get bladeTip() { return tipFn; }, get bladeBase() { return baseFn; }, // follow the current weapon (undefined: no weapon, no trail)
+    model: modelId, mixer, // model id in use; mixer for test drivers (fixed poses)
+    equip: (slot, id) => eq.equip(slot, id), gear: () => eq.gear(),
+    setHelmetVisible(v) { if (game.setSetting) game.setSetting('helmetVisible', !!v); eq.setHidden('helmet', !v); }, // saved in the settings; kept on swaps // current visuals: slot -> EQUIPMENT_MODELS id (null: empty)
+    anchor(role) { const n = cfg.anchors?.[role]; return n ? findNode(body, n) : null; }, // bone for an attachment role (handR, head, ...)
     hitStop(t) { stopT = Math.max(stopT, t); }, // freeze the animation for t seconds (crit or Rupture hit); movement goes on
     setRuneGlow(level) { glowLevel = clamp(level, 0, 1); },
     respawn() {
@@ -211,6 +273,22 @@ export async function init(game) {
   };
   let glowLevel = 0.25, stopT = 0;
   game.hero = hero;
+  const hp = createHandPoses({ body, animations, HP: HAND_POSES }), ik = cfg.offhandIk ? createOffhandIk({ root: obj, body, chain: cfg.offhandIk, HP: HAND_POSES }) : null;
+  hero.rig = { eq, hp, ik, off: { hands: false, ik: false } }; // for test drivers: equipment, hand poses, left-arm IK (null when the model has none); off: layer switches
+  // after the mixer: finger poses (hand states of the weapon + the action), then the left-arm IK (the offhand point of the weapon)
+  function layers(dt) {
+    if (!hp && !ik) return;
+    const act = hero.alive ? curName : 'death', ents = eq.entries();
+    if (!hero.rig.off.hands) hp?.update(dt, handStates(ents, act, HAND_POSES, ik ? ik.info.weight > 0.5 : true)); // held: the IK holds the weapon (last frame's weight)
+    const win = ikWindowsFor(eq.entry('weapon'), modelId); // Trailmark: the IK holds the handle only inside the clip-time window of the role
+    ik?.update(dt, !hero.rig.off.ik && ikWanted(act, wrig, eq.entry('offhand'), HAND_POSES, win, current?.time ?? 0, current?.getClip().duration ?? 0), wrig?.offhand);
+  }
+  // test driver: show clip `name` at `t` s with every layer applied (one synchronous call, so no frame runs in between)
+  hero.pose = (name, t = 0) => { mixer.stopAllAction(); current = null; curName = ''; play(name, { timeScale: 0 }); actions[name].time = t; mixer.update(0); layers(1); mixer.update(0); layers(1); }; // twice: the hand state reads the IK weight of the call before
+  // gear from the equipped items (models with gearFromItems): follow the bag events
+  game.on('settings', s => eq.setHidden('helmet', s.helmetVisible === false));
+  const warned = new Set(); // each skipped visual is reported once
+  if (cfg.gearFromItems) game.on('bag', () => { const r = resolve(); for (const w of r.warnings) if (!warned.has(w)) { warned.add(w); console.warn('hero: ' + w); } for (const [s, id] of Object.entries(r.slots)) if ((eq.gear()[s] ?? null) !== id) eq.equip(s, id); });
 
   function die() {
     if (!hero.alive) return;
@@ -266,8 +344,8 @@ export async function init(game) {
       flash.visible = true; flash.position.set(pos.x, pos.y + 1.2, pos.z);
       const k = Math.abs(travelT - 0.2) / 0.2; // 1 at the ends, 0 at the swap
       flash.material.opacity = 1 - k; flash.scale.setScalar(2 + 3 * (1 - k));
-      knight.visible = k > 0.35;
-      if (travelT === 0) { flash.visible = false; knight.visible = true; }
+      body.visible = k > 0.35;
+      if (travelT === 0) { flash.visible = false; body.visible = true; }
     }
 
     // movement
@@ -291,15 +369,22 @@ export async function init(game) {
     obj.rotation.y = hero.facing + Math.PI;
 
     // locomotion state (a one-shot clip keeps running until it ends)
-    const wantBase = moving ? 'run' : 'idle';
+    // walk: only with a walk clip and cfg.walk [below, above] (look only; speed and rules unchanged), with a gap so the clips do not flicker
+    const walk = !!(moving && actions.walk && cfg.walk && speedNow < HERO.moveSpeed * cfg.walk[baseName === 'walk' ? 1 : 0]);
+    const wantBase = moving ? (walk ? 'walk' : 'run') : 'idle', locoTs = n => n === 'walk' ? clamp(speedNow / (HERO.moveSpeed * cfg.walk[0]), 0.5, 1.6) : speedNow / HERO.moveSpeed * (cfg.locoSpeed?.[n] ?? 1); // locoSpeed: per-model run speed-up
     if (wantBase !== baseName) {
       baseName = wantBase;
-      if (LOCO[curName]) play(wantBase, { timeScale: wantBase === 'run' ? speedNow / HERO.moveSpeed : 1 });
-    } else if (moving && curName === 'run' && current) current.timeScale = clamp(speedNow / HERO.moveSpeed, 0.5, 1.6);
+      if (LOCO[curName]) play(wantBase, { timeScale: wantBase !== 'idle' ? locoTs(wantBase) : 1 });
+    } else if (moving && (curName === 'run' || curName === 'walk') && current) current.timeScale = clamp(locoTs(curName), 0.5, 1.6);
 
+    if (holdT > 0) { // comboHold: a finished attack holds its pose; back to the base clip when the combo window ends or the hero moves
+      const hs = holdStep(holdT, !!current?.paused, moving, dt); holdT = hs.holdT;
+      if (hs.release && ATTACK_ROLES[curName]) play(baseName, { timeScale: baseName !== 'idle' ? locoTs(baseName) : 1 });
+    }
     if (stopT > 0) stopT -= dt;
     mixer.update(stopT > 0 ? dt * COMBAT_RULES.hitStopHero : dt);
-    glow(glowLevel, t);
+    layers(dt);
+    wrig?.glow?.(glowLevel, t);
 
     // blob shadow
     shadow.position.set(pos.x, pos.y + 0.03, pos.z);
